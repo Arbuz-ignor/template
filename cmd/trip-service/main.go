@@ -10,9 +10,7 @@ import (
 	"syscall"
 
 	"github.com/Arbuz-ignor/template/internal/config"
-	"github.com/Arbuz-ignor/template/internal/database"
-	"github.com/Arbuz-ignor/template/internal/httpserver"
-	"github.com/Arbuz-ignor/template/internal/trips"
+	"github.com/Arbuz-ignor/template/internal/container"
 )
 
 func main() {
@@ -27,48 +25,47 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: cfg.LogLevel})).With("service", "trip-service")
-	slog.SetDefault(logger)
-
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	pool, err := database.Open(ctx, cfg)
+	app, err := container.New(ctx, cfg)
 	if err != nil {
 		return err
 	}
-	defer pool.Close()
-	repo := trips.NewRepository(pool, cfg.DatabaseQueryTime)
-	txManager := database.NewTxManager(pool, cfg.DatabaseQueryTime)
-	service := trips.NewService(repo, txManager)
-
-	server := &http.Server{
-		Addr:              cfg.HTTPAddr,
-		Handler:           httpserver.Router(pool, service, cfg.DatabaseQueryTime),
-		ReadTimeout:       cfg.HTTPReadTimeout,
-		ReadHeaderTimeout: cfg.HTTPReadHeaderTimeout,
-		WriteTimeout:      cfg.HTTPWriteTimeout,
-		IdleTimeout:       cfg.HTTPIdleTimeout,
-	}
+	server, logger := app.Server, app.Logger
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- server.ListenAndServe() }()
 	logger.Info("HTTP server starting", "address", cfg.HTTPAddr)
 
+	var errServing error
 	select {
 	case <-ctx.Done():
 		logger.Info("shutdown requested")
 	case err := <-serveErr:
 		if !errors.Is(err, http.ErrServerClosed) {
-			return err
+			errServing = err
 		}
-		return nil
 	}
 
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
+	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cfg.ShutdownTimeout)
 	defer cancel()
-	if err := server.Shutdown(shutdownCtx); err != nil {
-		logger.Error("graceful shutdown failed", "error", err)
-		_ = server.Close()
-		return err
+	return errors.Join(errServing, shutdown(shutdownCtx, app))
+}
+
+func shutdown(ctx context.Context, app *container.App) error {
+	errHTTP := app.Server.Shutdown(ctx)
+	if errHTTP != nil {
+		errHTTP = errors.Join(errHTTP, app.Server.Close())
 	}
-	return nil
+	errTelemetry := app.Telemetry.Shutdown(ctx)
+	poolClosed := make(chan struct{})
+	go func() {
+		app.Pool.Close()
+		close(poolClosed)
+	}()
+	select {
+	case <-poolClosed:
+		return errors.Join(errHTTP, errTelemetry)
+	case <-ctx.Done():
+		return errors.Join(errHTTP, errTelemetry, ctx.Err())
+	}
 }
