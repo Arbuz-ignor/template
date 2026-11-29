@@ -31,35 +31,41 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	defer app.Pool.Close()
-	defer func() {
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cfg.ShutdownTimeout)
-		defer cancel()
-		if err := app.Telemetry.Shutdown(ctx); err != nil {
-			app.Logger.Warn("telemetry shutdown failed", "error", err)
-		}
-	}()
 	server, logger := app.Server, app.Logger
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- server.ListenAndServe() }()
 	logger.Info("HTTP server starting", "address", cfg.HTTPAddr)
 
+	var errServing error
 	select {
 	case <-ctx.Done():
 		logger.Info("shutdown requested")
 	case err := <-serveErr:
 		if !errors.Is(err, http.ErrServerClosed) {
-			return err
+			errServing = err
 		}
-		return nil
 	}
 
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
+	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cfg.ShutdownTimeout)
 	defer cancel()
-	if err := server.Shutdown(shutdownCtx); err != nil {
-		logger.Error("graceful shutdown failed", "error", err)
-		_ = server.Close()
-		return err
+	return errors.Join(errServing, shutdown(shutdownCtx, app))
+}
+
+func shutdown(ctx context.Context, app *container.App) error {
+	errHTTP := app.Server.Shutdown(ctx)
+	if errHTTP != nil {
+		errHTTP = errors.Join(errHTTP, app.Server.Close())
 	}
-	return nil
+	errTelemetry := app.Telemetry.Shutdown(ctx)
+	poolClosed := make(chan struct{})
+	go func() {
+		app.Pool.Close()
+		close(poolClosed)
+	}()
+	select {
+	case <-poolClosed:
+		return errors.Join(errHTTP, errTelemetry)
+	case <-ctx.Done():
+		return errors.Join(errHTTP, errTelemetry, ctx.Err())
+	}
 }
