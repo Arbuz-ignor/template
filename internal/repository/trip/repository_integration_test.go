@@ -207,3 +207,42 @@ func TestNestedTransactionAndPanic(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+type failingHistory struct {
+	*triprepo.Repository
+	failure error
+	tripID  uuid.UUID
+}
+
+func (r *failingHistory) AddStatus(ctx context.Context, id uuid.UUID, from *string, to, reason string) error {
+	r.tripID = id
+	if err := r.Repository.AddStatus(ctx, id, from, to, reason); err != nil {
+		return err
+	}
+	return r.failure
+}
+
+func TestCreateUsecaseRollsBackHistoryAndTrip(t *testing.T) {
+	s := newStore(t)
+	input := s.input(t)
+	ctx := t.Context()
+	failure := errors.New("force rollback after writing history")
+	repo := &failingHistory{Repository: s.repo, failure: failure}
+	usecase := create.New(repo, s.tx, slog.New(slog.DiscardHandler), events{})
+	if _, err := usecase.Execute(ctx, input); !errors.Is(err, failure) {
+		t.Fatalf("create: %v", err)
+	}
+
+	for _, query := range []string{
+		"SELECT count(*) FROM trips WHERE id=$1",
+		"SELECT count(*) FROM trip_status_history WHERE trip_id=$1",
+	} {
+		var count int
+		if err := s.pool.QueryRow(ctx, query, repo.tripID).Scan(&count); err != nil || count != 0 {
+			t.Fatalf("rollback: query=%s count=%d err=%v", query, count, err)
+		}
+	}
+	if _, err := s.create.Execute(ctx, input); err != nil {
+		t.Fatalf("create after rollback: %v", err)
+	}
+}
