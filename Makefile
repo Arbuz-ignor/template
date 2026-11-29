@@ -7,7 +7,7 @@ LINT := $(CURDIR)/.tools/bin/golangci-lint
 generate:
 	go tool oapi-codegen -generate types,chi-server -include-operation-ids createTrip,getTrip,finishTrip,health,ready -package api -o internal/generated/api.gen.go contracts/openapi/trip-service.openapi.yaml
 	go generate ./internal/...
-	@find internal -name 'mocks_test.go' -o -name 'api.gen.go' | xargs sed -i '/^[[:space:]]*\/\//{/^\/\/ Code generated/!d;}'
+	@find internal \( -name 'mocks_test.go' -o -name 'api.gen.go' \) -exec sh -ec 'for file do awk "/^[[:space:]]*\\/\\// && !/^\\/\\/ Code generated/ { next } { print }" "$$file" > "$$file.tmp"; mv "$$file.tmp" "$$file"; done' sh {} +
 	gofmt -w internal/generated $$(find internal -name mocks_test.go)
 
 check-env:
