@@ -14,12 +14,14 @@ import (
 	createhandler "github.com/Arbuz-ignor/template/internal/http/trip/create"
 	finishhandler "github.com/Arbuz-ignor/template/internal/http/trip/finish"
 	gethandler "github.com/Arbuz-ignor/template/internal/http/trip/get"
+	positionshandler "github.com/Arbuz-ignor/template/internal/http/trip/positions"
 	"github.com/Arbuz-ignor/template/internal/infra/postgres"
 	"github.com/Arbuz-ignor/template/internal/infra/telemetry"
 	triprepo "github.com/Arbuz-ignor/template/internal/repository/trip"
 	"github.com/Arbuz-ignor/template/internal/usecase/trip/create"
 	"github.com/Arbuz-ignor/template/internal/usecase/trip/finish"
 	"github.com/Arbuz-ignor/template/internal/usecase/trip/get"
+	"github.com/Arbuz-ignor/template/internal/usecase/trip/positions"
 )
 
 type App struct {
@@ -73,10 +75,13 @@ func New(ctx context.Context, cfg config.Config) (*App, error) {
 	createTrip := create.New(repo, tx, logger, business)
 	getTrip := get.New(repo)
 	finishTrip := finish.New(repo, tx, logger, business)
+	positionHandler := positionshandler.New(positions.New(repo, tx))
 	handlers := httpserver.Handlers{
-		Create: createhandler.New(createTrip).Handle,
-		Get:    gethandler.New(getTrip).Handle,
-		Finish: finishhandler.New(finishTrip).Handle,
+		Create:        createhandler.New(createTrip).Handle,
+		Get:           gethandler.New(getTrip).Handle,
+		Finish:        finishhandler.New(finishTrip).Handle,
+		SavePosition:  positionHandler.Save,
+		ListPositions: positionHandler.List,
 	}
 	router := httpserver.Router(
 		pool, handlers, cfg.DatabaseQueryTime,

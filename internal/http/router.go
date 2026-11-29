@@ -15,9 +15,11 @@ import (
 
 type (
 	Handlers struct {
-		Create func(http.ResponseWriter, *http.Request)
-		Get    func(http.ResponseWriter, *http.Request, api.TripId)
-		Finish func(http.ResponseWriter, *http.Request, api.TripId)
+		Create        func(http.ResponseWriter, *http.Request)
+		Get           func(http.ResponseWriter, *http.Request, api.TripId)
+		Finish        func(http.ResponseWriter, *http.Request, api.TripId)
+		SavePosition  func(http.ResponseWriter, *http.Request, api.TripId)
+		ListPositions func(http.ResponseWriter, *http.Request, api.TripId)
 	}
 )
 
@@ -46,6 +48,14 @@ func (s *server) GetTrip(w http.ResponseWriter, r *http.Request, id api.TripId) 
 
 func (s *server) FinishTrip(w http.ResponseWriter, r *http.Request, id api.TripId) {
 	s.handlers.Finish(w, r, id)
+}
+
+func (s *server) CreateTripPosition(w http.ResponseWriter, r *http.Request, id api.TripId) {
+	s.handlers.SavePosition(w, r, id)
+}
+
+func (s *server) ListTripPositions(w http.ResponseWriter, r *http.Request, id api.TripId) {
+	s.handlers.ListPositions(w, r, id)
 }
 
 func (s *server) Health(w http.ResponseWriter, _ *http.Request) {
