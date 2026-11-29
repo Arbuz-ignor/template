@@ -66,6 +66,14 @@ linters:
               desc: usecase не строит SQL
             - pkg: github.com/Arbuz-ignor/template/internal/generated
               desc: usecase does not depend on API types
+            - pkg: github.com/Arbuz-ignor/template/internal/repository
+              desc: usecase defines its repository interfaces
+            - pkg: github.com/Arbuz-ignor/template/internal/infra
+              desc: usecase receives infrastructure through interfaces
+            - pkg: github.com/Arbuz-ignor/template/internal/http
+              desc: usecase does not depend on HTTP handlers
+            - pkg: go.opentelemetry.io
+              desc: usecase does not depend on OpenTelemetry
 
         http:
           files:
