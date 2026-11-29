@@ -28,3 +28,8 @@ func (p Position) Validate(now time.Time) error {
 	}
 	return nil
 }
+
+type PositionRequest struct {
+	TripID   uuid.UUID
+	DriverID uuid.UUID
+}

@@ -86,3 +86,48 @@ func TestPositionOrderAndLastRecordedAt(t *testing.T) {
 		t.Fatalf("save for completed trip: %v", err)
 	}
 }
+
+func TestStaleTripsUseLatestPositionOrStartTime(t *testing.T) {
+	s := newStore(t)
+	ctx := t.Context()
+	now := time.Now()
+	fresh := s.input(t)
+	fresh.StartedAt = now.Add(-5 * time.Minute)
+	noPosition := s.input(t)
+	noPosition.StartedAt = now.Add(-4 * time.Minute)
+	stalePosition := s.input(t)
+	stalePosition.StartedAt = now.Add(-6 * time.Minute)
+	completed := s.input(t)
+	completed.StartedAt = now.Add(-10 * time.Minute)
+	for _, ride := range []trip.Trip{fresh, noPosition, stalePosition, completed} {
+		if err := s.repo.Create(ctx, ride); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.repo.UpdateLastPosition(ctx, fresh.ID, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.repo.UpdateLastPosition(ctx, stalePosition.ID, now.Add(-2*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.finish.Execute(ctx, completed.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := s.repo.StaleTrips(ctx, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stale []trip.PositionRequest
+	for _, candidate := range got {
+		switch candidate.TripID {
+		case fresh.ID, completed.ID:
+			t.Fatalf("unexpected trip in stale selection: %+v", candidate)
+		case noPosition.ID, stalePosition.ID:
+			stale = append(stale, candidate)
+		}
+	}
+	if len(stale) != 2 || stale[0].TripID != noPosition.ID || stale[1].TripID != stalePosition.ID || stale[0].DriverID != noPosition.DriverID {
+		t.Fatalf("unexpected stale trips: %+v", stale)
+	}
+}
