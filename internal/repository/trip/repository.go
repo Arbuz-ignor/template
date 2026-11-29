@@ -18,7 +18,7 @@ import (
 
 var sql = sq.StatementBuilder.PlaceholderFormat(sq.Dollar)
 
-const columns = "id, user_id, driver_id, start_latitude, start_longitude, end_latitude, end_longitude, price, status, started_at, finished_at"
+const columns = "id, user_id, driver_id, start_latitude, start_longitude, end_latitude, end_longitude, price, status, started_at, finished_at, last_position_at"
 
 type Repository struct {
 	pool    *pgxpool.Pool
@@ -121,7 +121,7 @@ func scanTrip(row pgx.Row) (domain.Trip, error) {
 	err := row.Scan(&result.ID, &result.UserID, &result.DriverID,
 		&result.StartPoint.Latitude, &result.StartPoint.Longitude,
 		&result.EndPoint.Latitude, &result.EndPoint.Longitude,
-		&result.Price, &result.Status, &result.StartedAt, &result.FinishedAt)
+		&result.Price, &result.Status, &result.StartedAt, &result.FinishedAt, &result.LastPositionAt)
 	return result, err
 }
 

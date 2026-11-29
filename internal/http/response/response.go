@@ -27,9 +27,10 @@ func Trip(t trip.Trip) api.Trip {
 			Latitude:  t.EndPoint.Latitude,
 			Longitude: t.EndPoint.Longitude,
 		},
-		Price:      t.Price,
-		Status:     api.TripStatus(t.Status),
-		StartedAt:  t.StartedAt,
-		FinishedAt: t.FinishedAt,
+		Price:          t.Price,
+		Status:         api.TripStatus(t.Status),
+		StartedAt:      t.StartedAt,
+		FinishedAt:     t.FinishedAt,
+		LastPositionAt: t.LastPositionAt,
 	}
 }
