@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/go-chi/chi/v5"
 	"go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
@@ -22,7 +23,7 @@ func TestRequestsAndPanic(t *testing.T) {
 		t.Run(map[bool]string{false: "normal", true: "panic"}[panics], func(t *testing.T) {
 			var logs bytes.Buffer
 			exporter := tracetest.NewInMemoryExporter()
-			tp := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exporter))
+			tp := sdktrace.NewTracerProvider(sdktrace.WithSampler(sdktrace.AlwaysSample()), sdktrace.WithSyncer(exporter))
 			reader := metric.NewManualReader()
 			mp := metric.NewMeterProvider(metric.WithReader(reader))
 			t.Cleanup(func() { _ = tp.Shutdown(context.Background()); _ = mp.Shutdown(context.Background()) })
@@ -30,12 +31,14 @@ func TestRequestsAndPanic(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			h := m.Recover(m.Tracing(m.Logging(m.Metrics(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			h := chi.NewRouter()
+			h.Use(m.Recover, m.Tracing, m.Logging, m.Metrics)
+			h.Post("/api/v1/trips/{tripId}/finish", func(w http.ResponseWriter, _ *http.Request) {
 				if panics {
 					panic("broken handler")
 				}
 				w.WriteHeader(201)
-			})))))
+			})
 			r := httptest.NewRequest(http.MethodPost, "/api/v1/trips/123/finish", nil)
 			r.Header.Set("traceparent", "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
 			w := httptest.NewRecorder()
@@ -90,10 +93,37 @@ func TestRequestsAndPanic(t *testing.T) {
 	}
 }
 
-func TestRoute(t *testing.T) {
-	for _, tc := range []struct{ path, want string }{{"/health", "/health"}, {"/ready", "/ready"}, {"/api/v1/trips", "/api/v1/trips"}, {"/api/v1/trips/123", "/api/v1/trips/{tripId}"}, {"/unknown/123", "unmatched"}} {
-		if got := middleware.Route(tc.path); got != tc.want {
-			t.Fatalf("%s: %s", tc.path, got)
+func TestUnmatchedRouteLabels(t *testing.T) {
+	exporter := tracetest.NewInMemoryExporter()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSampler(sdktrace.AlwaysSample()), sdktrace.WithSyncer(exporter))
+	mp := metric.NewMeterProvider()
+	t.Cleanup(func() {
+		_ = tp.Shutdown(context.Background())
+		_ = mp.Shutdown(context.Background())
+	})
+	m, err := middleware.New(slog.New(slog.DiscardHandler), tp, mp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := chi.NewRouter()
+	h.Use(m.Recover, m.Tracing, m.Logging, m.Metrics)
+	h.Get("/trips/{id}", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	})
+	for _, tc := range []struct {
+		method, path, label string
+		status              int
+	}{
+		{http.MethodGet, "/trips/123", "/trips/{id}", http.StatusNotFound},
+		{http.MethodGet, "/unknown/123", "not_found", http.StatusNotFound},
+		{http.MethodPost, "/trips/123", "method_not_allowed", http.StatusMethodNotAllowed},
+	} {
+		exporter.Reset()
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(tc.method, tc.path, nil))
+		spans := exporter.GetSpans()
+		if w.Code != tc.status || len(spans) == 0 || spans[len(spans)-1].Name != tc.method+" "+tc.label {
+			t.Fatalf("%s %s: status=%d spans=%+v", tc.method, tc.path, w.Code, spans)
 		}
 	}
 }

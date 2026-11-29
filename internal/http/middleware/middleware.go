@@ -6,9 +6,9 @@ import (
 	"log/slog"
 	"net/http"
 	"runtime/debug"
-	"strings"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/metric"
@@ -90,8 +90,7 @@ func (m *Middleware) Recover(next http.Handler) http.Handler {
 func (m *Middleware) Tracing(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx := propagation.TraceContext{}.Extract(r.Context(), propagation.HeaderCarrier(r.Header))
-		route := Route(r.URL.Path)
-		ctx, span := m.tracer.Start(ctx, r.Method+" "+route, trace.WithSpanKind(trace.SpanKindServer), trace.WithAttributes(attribute.String("http.route", route), attribute.String("http.request.method", r.Method)))
+		ctx, span := m.tracer.Start(ctx, r.Method, trace.WithSpanKind(trace.SpanKindServer), trace.WithAttributes(attribute.String("http.request.method", r.Method)))
 		state := r.Context().Value(requestKey{}).(*requestState)
 		state.ctx = ctx
 		defer func() {
@@ -102,7 +101,9 @@ func (m *Middleware) Tracing(next http.Handler) http.Handler {
 				span.RecordError(fmt.Errorf("handler panic: %v", problem))
 				span.SetAttributes(attribute.String("error.type", "panic"))
 			}
-			span.SetAttributes(attribute.Int("http.response.status_code", status))
+			route := routeLabel(r, status)
+			span.SetName(r.Method + " " + route)
+			span.SetAttributes(attribute.String("http.route", route), attribute.Int("http.response.status_code", status))
 			if status >= 500 {
 				span.SetStatus(codes.Error, "request failed")
 				if problem == nil {
@@ -134,7 +135,7 @@ func (m *Middleware) Logging(next http.Handler) http.Handler {
 			if status >= 500 {
 				level = slog.LevelError
 			}
-			m.logger.Log(r.Context(), level, "request handled", "method", r.Method, "route", Route(r.URL.Path), "status", status, "duration_ms", float64(time.Since(start).Microseconds())/1000, "error", requestErr)
+			m.logger.Log(r.Context(), level, "request handled", "method", r.Method, "route", routeLabel(r, status), "status", status, "duration_ms", float64(time.Since(start).Microseconds())/1000, "error", requestErr)
 			if problem != nil {
 				panic(problem)
 			}
@@ -147,16 +148,16 @@ func (m *Middleware) Metrics(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		state := r.Context().Value(requestKey{}).(*requestState)
-		attrs := []attribute.KeyValue{attribute.String("http.request.method", r.Method), attribute.String("http.route", Route(r.URL.Path))}
-		m.active.Add(r.Context(), 1, metric.WithAttributes(attrs...))
+		method := attribute.String("http.request.method", r.Method)
+		m.active.Add(r.Context(), 1, metric.WithAttributes(method))
 		defer func() {
 			problem := recover()
 			status := state.writer.code()
 			if problem != nil {
 				status = 500
 			}
-			m.active.Add(r.Context(), -1, metric.WithAttributes(attrs...))
-			m.duration.Record(r.Context(), time.Since(start).Seconds(), metric.WithAttributes(append(attrs, attribute.Int("http.response.status_code", status))...))
+			m.active.Add(r.Context(), -1, metric.WithAttributes(method))
+			m.duration.Record(r.Context(), time.Since(start).Seconds(), metric.WithAttributes(method, attribute.String("http.route", routeLabel(r, status)), attribute.Int("http.response.status_code", status)))
 			if problem != nil {
 				panic(problem)
 			}
@@ -165,21 +166,18 @@ func (m *Middleware) Metrics(next http.Handler) http.Handler {
 	})
 }
 
-func Route(path string) string {
-	parts := strings.Split(strings.Trim(path, "/"), "/")
-	if len(parts) == 1 && (path == "/health" || path == "/ready") {
-		return path
-	}
-	if len(parts) >= 3 && parts[0] == "api" && parts[1] == "v1" && parts[2] == "trips" {
-		if len(parts) == 3 {
-			return "/api/v1/trips"
-		}
-		if len(parts) == 4 {
-			return "/api/v1/trips/{tripId}"
-		}
-		if len(parts) == 5 && parts[4] == "finish" {
-			return "/api/v1/trips/{tripId}/finish"
+func routeLabel(r *http.Request, status int) string {
+	if route := chi.RouteContext(r.Context()); route != nil {
+		if pattern := route.RoutePattern(); pattern != "" {
+			return pattern
 		}
 	}
-	return "unmatched"
+	switch status {
+	case http.StatusNotFound:
+		return "not_found"
+	case http.StatusMethodNotAllowed:
+		return "method_not_allowed"
+	default:
+		return "unmatched"
+	}
 }
