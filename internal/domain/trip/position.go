@@ -14,8 +14,8 @@ type Position struct {
 }
 
 func (p Position) Validate(now time.Time) error {
-	if p.TripID == uuid.Nil {
-		return &ValidationError{Field: "trip_id", Reason: "must be a nonzero UUID"}
+	if err := ValidateTripID(p.TripID); err != nil {
+		return err
 	}
 	if !(p.Coordinates.Latitude >= -90 && p.Coordinates.Latitude <= 90) {
 		return &ValidationError{Field: "coordinates.latitude", Reason: "must be between -90 and 90"}
@@ -32,4 +32,11 @@ func (p Position) Validate(now time.Time) error {
 type PositionRequest struct {
 	TripID   uuid.UUID
 	DriverID uuid.UUID
+}
+
+func ValidateTripID(id uuid.UUID) error {
+	if id == uuid.Nil {
+		return &ValidationError{Field: "trip_id", Reason: nonzeroUUID}
+	}
+	return nil
 }

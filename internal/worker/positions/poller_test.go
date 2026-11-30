@@ -113,7 +113,7 @@ func TestShutdownDrainsQueue(t *testing.T) {
 		return nil, nil
 	})
 	p := newTestPoller(t, Settings{CheckInterval: time.Hour, RequestTimeout: time.Second, Workers: 1, QueueSize: 3}, src, push)
-	var jobs []trip.PositionRequest
+	jobs := make([]trip.PositionRequest, 0, 3)
 	for range 3 {
 		job := request()
 		p.pool.enqueue(t.Context(), job)

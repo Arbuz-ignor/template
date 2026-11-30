@@ -50,8 +50,8 @@ func (u *Usecase) Save(ctx context.Context, point trip.Position) (trip.Position,
 }
 
 func (u *Usecase) List(ctx context.Context, id uuid.UUID) ([]trip.Position, error) {
-	if id == uuid.Nil {
-		return nil, &trip.ValidationError{Field: "trip_id", Reason: "must be a nonzero UUID"}
+	if err := trip.ValidateTripID(id); err != nil {
+		return nil, err
 	}
 	if _, err := u.repo.Get(ctx, id); err != nil {
 		return nil, err
