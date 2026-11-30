@@ -10,6 +10,7 @@ func validEnvironment() map[string]string {
 		"HTTP_ADDR": ":8080", "HTTP_READ_TIMEOUT": "10s",
 		"HTTP_READ_HEADER_TIMEOUT": "5s", "HTTP_WRITE_TIMEOUT": "15s",
 		"HTTP_IDLE_TIMEOUT": "60s", "LOG_LEVEL": "info",
+		"PUSH_HTTP_URL":    "http://localhost:8090",
 		"SHUTDOWN_TIMEOUT": "10s", "DATABASE_URL": "postgres://local/test",
 		"DATABASE_MAX_CONNS": "10", "DATABASE_MIN_CONNS": "2",
 		"DATABASE_MAX_CONN_LIFETIME": "30m", "DATABASE_CONNECT_TIMEOUT": "5s",
@@ -40,5 +41,17 @@ func TestConfigAcceptsValidEnvironment(t *testing.T) {
 	c, err := load(func(key string) string { return env[key] })
 	if err != nil || c.DatabaseMaxConns != 10 || c.DatabaseQueryTime.Seconds() != 3 {
 		t.Fatalf("unexpected config: %+v, error: %v", c, err)
+	}
+}
+
+func TestPositionPollingConfig(t *testing.T) {
+	env := validEnvironment()
+	c, err := load(func(key string) string { return env[key] })
+	if err != nil || c.Positions.Workers != 4 || c.Positions.QueueSize != 100 || c.Positions.CheckInterval.Seconds() != 30 {
+		t.Fatalf("position polling: %+v, err=%v", c.Positions, err)
+	}
+	env["POSITION_QUEUE_SIZE"] = "0"
+	if _, err := load(func(key string) string { return env[key] }); err == nil || !strings.Contains(err.Error(), "POSITION_QUEUE_SIZE") {
+		t.Fatalf("expected queue size error, got %v", err)
 	}
 }
