@@ -7,6 +7,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/Arbuz-ignor/template/internal/domain/trip"
 )
@@ -42,6 +45,7 @@ type Poller struct {
 	logger     *slog.Logger
 	newTicker  func(time.Duration) ticker
 	settings   Settings
+	signals    signals
 	scanDone   chan struct{}
 	poolDone   chan struct{}
 	stopScan   context.CancelFunc
@@ -50,16 +54,25 @@ type Poller struct {
 	duringScan map[uuid.UUID]struct{}
 }
 
-func New(settings Settings, source source, push gateway, logger *slog.Logger) *Poller {
+func New(settings Settings, source source, push gateway, logger *slog.Logger, tracer trace.Tracer, meter metric.Meter) (*Poller, error) {
+	signals, err := newSignals(tracer, meter)
+	if err != nil {
+		return nil, err
+	}
+	pool := newPool(settings.QueueSize, settings.Workers, settings.RequestTimeout, push, logger, signals)
+	if err := registerPoolMetrics(meter, pool); err != nil {
+		return nil, err
+	}
 	return &Poller{
 		source:   source,
-		pool:     newPool(settings.QueueSize, settings.Workers, settings.RequestTimeout, push, logger),
+		pool:     pool,
 		logger:   logger,
 		settings: settings,
+		signals:  signals,
 		newTicker: func(interval time.Duration) ticker {
 			return clockTicker{time.NewTicker(interval)}
 		},
-	}
+	}, nil
 }
 
 func (p *Poller) Start(ctx context.Context) {
@@ -97,13 +110,14 @@ func wait(ctx context.Context, done <-chan struct{}) error {
 	}
 }
 
-func (p *Poller) PositionSaved(id uuid.UUID) {
+func (p *Poller) PositionSaved(ctx context.Context, id uuid.UUID) {
 	p.scanMu.Lock()
-	defer p.scanMu.Unlock()
 	if p.duringScan != nil {
 		p.duringScan[id] = struct{}{}
 	}
 	p.pool.cancel(id)
+	p.scanMu.Unlock()
+	p.signals.saved.Add(ctx, 1)
 }
 
 func (p *Poller) runScanner(ctx context.Context) {
@@ -123,6 +137,9 @@ func (p *Poller) runScanner(ctx context.Context) {
 }
 
 func (p *Poller) scan(ctx context.Context) {
+	ctx, span := p.signals.tracer.Start(ctx, "positions.scan")
+	defer span.End()
+
 	p.scanMu.Lock()
 	p.duringScan = make(map[uuid.UUID]struct{})
 	p.scanMu.Unlock()
@@ -150,8 +167,9 @@ func (p *Poller) scan(ctx context.Context) {
 			p.scanMu.Unlock()
 			continue
 		}
-		result := p.pool.enqueue(candidate)
+		result := p.pool.enqueue(ctx, candidate)
 		p.scanMu.Unlock()
+		p.signals.checked.Add(ctx, 1, metric.WithAttributes(attribute.String("result", string(result))))
 		if result == dropped {
 			p.logger.WarnContext(ctx, "position queue full", "trip_id", candidate.TripID)
 		}

@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"go.opentelemetry.io/otel/metric/noop"
+	tracenoop "go.opentelemetry.io/otel/trace/noop"
 	"go.uber.org/goleak"
 
 	"github.com/Arbuz-ignor/template/internal/domain/trip"
@@ -28,21 +30,30 @@ func request() trip.PositionRequest {
 	return trip.PositionRequest{TripID: uuid.New(), DriverID: uuid.New()}
 }
 
+func newTestPool(t *testing.T, size, workers int, timeout time.Duration, push gateway) *pool {
+	t.Helper()
+	s, err := newSignals(tracenoop.NewTracerProvider().Tracer("test"), noop.NewMeterProvider().Meter("test"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return newPool(size, workers, timeout, push, slog.New(slog.DiscardHandler), s)
+}
+
 func TestQueueDeduplicatesCancelsAndDrops(t *testing.T) {
 	calls := make(chan trip.PositionRequest, 3)
 	push := pushFunc(func(_ context.Context, job trip.PositionRequest) error {
 		calls <- job
 		return nil
 	})
-	p := newPool(2, 1, time.Second, push, slog.New(slog.DiscardHandler))
+	p := newTestPool(t, 2, 1, time.Second, push)
 	cancelled, kept := request(), request()
-	if first, second := p.enqueue(cancelled), p.enqueue(kept); first != queued || second != queued {
+	if first, second := p.enqueue(t.Context(), cancelled), p.enqueue(t.Context(), kept); first != queued || second != queued {
 		t.Fatalf("first=%s second=%s", first, second)
 	}
-	if result := p.enqueue(kept); result != duplicate {
+	if result := p.enqueue(t.Context(), kept); result != duplicate {
 		t.Fatalf("duplicate: %s", result)
 	}
-	if result := p.enqueue(request()); result != dropped {
+	if result := p.enqueue(t.Context(), request()); result != dropped {
 		t.Fatalf("full queue: %s", result)
 	}
 	p.cancel(cancelled.TripID)
@@ -64,9 +75,9 @@ func TestPoolContinuesAfterPushError(t *testing.T) {
 		calls++
 		return errors.New("push unavailable")
 	})
-	p := newPool(2, 1, time.Second, push, slog.New(slog.DiscardHandler))
-	p.enqueue(request())
-	p.enqueue(request())
+	p := newTestPool(t, 2, 1, time.Second, push)
+	p.enqueue(t.Context(), request())
+	p.enqueue(t.Context(), request())
 	p.close()
 	p.run(t.Context())
 	if calls != 2 {
@@ -92,9 +103,9 @@ func TestPoolUsesFixedNumberOfWorkers(t *testing.T) {
 			return ctx.Err()
 		}
 	})
-	p := newPool(jobs, workers, 5*time.Second, push, slog.New(slog.DiscardHandler))
+	p := newTestPool(t, jobs, workers, 5*time.Second, push)
 	for range jobs {
-		p.enqueue(request())
+		p.enqueue(t.Context(), request())
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()

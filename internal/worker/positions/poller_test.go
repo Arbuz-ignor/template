@@ -7,6 +7,9 @@ import (
 	"testing"
 	"time"
 
+	"go.opentelemetry.io/otel/metric/noop"
+	tracenoop "go.opentelemetry.io/otel/trace/noop"
+
 	"github.com/Arbuz-ignor/template/internal/domain/trip"
 )
 
@@ -23,6 +26,15 @@ type manualTicker struct {
 func (t manualTicker) Ticks() <-chan time.Time { return t.ticks }
 
 func (manualTicker) Stop() {}
+
+func newTestPoller(t *testing.T, settings Settings, src source, push gateway) *Poller {
+	t.Helper()
+	p, err := New(settings, src, push, slog.New(slog.DiscardHandler), tracenoop.NewTracerProvider().Tracer("test"), noop.NewMeterProvider().Meter("test"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
 
 func TestArrivalDuringDatabaseScanCancelsStaleResult(t *testing.T) {
 	ticks := make(chan time.Time)
@@ -45,10 +57,10 @@ func TestArrivalDuringDatabaseScanCancelsStaleResult(t *testing.T) {
 		calls <- job
 		return nil
 	})
-	p := New(Settings{
+	p := newTestPoller(t, Settings{
 		CheckInterval: time.Hour, StaleAfter: time.Minute,
 		RequestTimeout: time.Second, Workers: 1, QueueSize: 2,
-	}, source, push, slog.New(slog.DiscardHandler))
+	}, source, push)
 	p.newTicker = func(time.Duration) ticker { return manualTicker{ticks: ticks} }
 
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -61,7 +73,7 @@ func TestArrivalDuringDatabaseScanCancelsStaleResult(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("scanner did not start")
 	}
-	p.PositionSaved(fresh.TripID)
+	p.PositionSaved(ctx, fresh.TripID)
 	select {
 	case results <- []trip.PositionRequest{fresh, stale}:
 	case <-ctx.Done():
@@ -100,11 +112,11 @@ func TestShutdownDrainsQueue(t *testing.T) {
 	src := sourceFunc(func(context.Context, time.Duration) ([]trip.PositionRequest, error) {
 		return nil, nil
 	})
-	p := New(Settings{CheckInterval: time.Hour, RequestTimeout: time.Second, Workers: 1, QueueSize: 3}, src, push, slog.New(slog.DiscardHandler))
+	p := newTestPoller(t, Settings{CheckInterval: time.Hour, RequestTimeout: time.Second, Workers: 1, QueueSize: 3}, src, push)
 	var jobs []trip.PositionRequest
 	for range 3 {
 		job := request()
-		p.pool.enqueue(job)
+		p.pool.enqueue(t.Context(), job)
 		jobs = append(jobs, job)
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)

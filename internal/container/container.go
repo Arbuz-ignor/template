@@ -83,13 +83,18 @@ func New(ctx context.Context, cfg config.Config) (*App, error) {
 	createTrip := create.New(repo, tx, logger, business)
 	getTrip := get.New(repo)
 	finishTrip := finish.New(repo, tx, logger, business)
-	poller := polling.New(polling.Settings{
+	poller, err := polling.New(polling.Settings{
 		CheckInterval:  cfg.Positions.CheckInterval,
 		StaleAfter:     cfg.Positions.StaleAfter,
 		RequestTimeout: cfg.Positions.RequestTimeout,
 		Workers:        cfg.Positions.Workers,
 		QueueSize:      cfg.Positions.QueueSize,
-	}, repo, pushClient, logger)
+	}, repo, pushClient, logger, signals.Traces.Tracer("trip-service/positions"), signals.Meters.Meter("trip-service/positions"))
+	if err != nil {
+		_ = signals.Shutdown(ctx)
+		pool.Close()
+		return nil, err
+	}
 	positionHandler := positionshandler.New(positions.New(repo, tx), poller.PositionSaved)
 	handlers := httpserver.Handlers{
 		Create:        createhandler.New(createTrip).Handle,
