@@ -9,6 +9,15 @@ import (
 	"time"
 )
 
+type PositionPolling struct {
+	CheckInterval  time.Duration
+	StaleAfter     time.Duration
+	RequestTimeout time.Duration
+	PushURL        string
+	Workers        int
+	QueueSize      int
+}
+
 type Config struct {
 	HTTPAddr              string
 	HTTPReadTimeout       time.Duration
@@ -23,8 +32,8 @@ type Config struct {
 	DatabaseMaxLifetime   time.Duration
 	DatabaseConnectTime   time.Duration
 	DatabaseQueryTime     time.Duration
+	Positions             PositionPolling
 }
-
 
 func Load() (Config, error) {
 	return load(os.Getenv)
@@ -72,7 +81,8 @@ func load(getenv func(string) string) (Config, error) {
 	if c.DatabaseMinConns > c.DatabaseMaxConns {
 		return c, fmt.Errorf("DATABASE_MIN_CONNS must not exceed DATABASE_MAX_CONNS")
 	}
-	return c, nil
+	c.Positions, err = loadPositionPolling(getenv)
+	return c, err
 }
 
 func required(getenv func(string) string, name string) (string, error) {
@@ -105,4 +115,42 @@ func positiveInt(getenv func(string) string, name string) (int32, error) {
 		return 0, fmt.Errorf("%s must be a positive integer", name)
 	}
 	return int32(n), nil
+}
+
+func loadPositionPolling(getenv func(string) string) (PositionPolling, error) {
+	var cfg PositionPolling
+	var err error
+	if cfg.PushURL, err = required(getenv, "PUSH_HTTP_URL"); err != nil {
+		return cfg, err
+	}
+	defaults := map[string]string{
+		"POSITION_CHECK_INTERVAL": "30s",
+		"POSITION_STALE_AFTER":    "60s",
+		"POSITION_WORKERS":        "4",
+		"POSITION_QUEUE_SIZE":     "100",
+		"PUSH_REQUEST_TIMEOUT":    "1s",
+	}
+	value := func(name string) string {
+		if raw := getenv(name); strings.TrimSpace(raw) != "" {
+			return raw
+		}
+		return defaults[name]
+	}
+	if cfg.CheckInterval, err = duration(value, "POSITION_CHECK_INTERVAL"); err != nil {
+		return cfg, err
+	}
+	if cfg.StaleAfter, err = duration(value, "POSITION_STALE_AFTER"); err != nil {
+		return cfg, err
+	}
+	if cfg.RequestTimeout, err = duration(value, "PUSH_REQUEST_TIMEOUT"); err != nil {
+		return cfg, err
+	}
+	workers, err := positiveInt(value, "POSITION_WORKERS")
+	if err != nil {
+		return cfg, err
+	}
+	size, err := positiveInt(value, "POSITION_QUEUE_SIZE")
+	cfg.Workers = int(workers)
+	cfg.QueueSize = int(size)
+	return cfg, err
 }
