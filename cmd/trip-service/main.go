@@ -31,6 +31,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	app.Poller.Start(context.WithoutCancel(ctx))
 	server, logger := app.Server, app.Logger
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- server.ListenAndServe() }()
@@ -56,6 +57,8 @@ func shutdown(ctx context.Context, app *container.App) error {
 	if errHTTP != nil {
 		errHTTP = errors.Join(errHTTP, app.Server.Close())
 	}
+	errPoller := app.Poller.Stop(ctx)
+	app.Push.Close()
 	errTelemetry := app.Telemetry.Shutdown(ctx)
 	poolClosed := make(chan struct{})
 	go func() {
@@ -64,8 +67,8 @@ func shutdown(ctx context.Context, app *container.App) error {
 	}()
 	select {
 	case <-poolClosed:
-		return errors.Join(errHTTP, errTelemetry)
+		return errors.Join(errHTTP, errPoller, errTelemetry)
 	case <-ctx.Done():
-		return errors.Join(errHTTP, errTelemetry, ctx.Err())
+		return errors.Join(errHTTP, errPoller, errTelemetry, ctx.Err())
 	}
 }

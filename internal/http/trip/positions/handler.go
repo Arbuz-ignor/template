@@ -19,10 +19,11 @@ type usecase interface {
 
 type Handler struct {
 	positions usecase
+	onSaved   func(uuid.UUID)
 }
 
-func New(positions usecase) *Handler {
-	return &Handler{positions: positions}
+func New(positions usecase, onSaved func(uuid.UUID)) *Handler {
+	return &Handler{positions: positions, onSaved: onSaved}
 }
 
 func (h *Handler) Save(w http.ResponseWriter, r *http.Request, id api.TripId) {
@@ -45,6 +46,7 @@ func (h *Handler) Save(w http.ResponseWriter, r *http.Request, id api.TripId) {
 		domainerror.Write(w, r, err)
 		return
 	}
+	h.onSaved(saved.TripID)
 	response.JSON(w, http.StatusCreated, toAPI(saved))
 }
 
