@@ -1,23 +1,19 @@
 package positions
 
 import (
+	"bytes"
 	"context"
-	"fmt"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
 	"go.opentelemetry.io/otel/metric/noop"
 	tracenoop "go.opentelemetry.io/otel/trace/noop"
+	"go.uber.org/mock/gomock"
 
 	"github.com/Arbuz-ignor/template/internal/domain/trip"
 )
-
-type sourceFunc func(context.Context, time.Duration) ([]trip.PositionRequest, error)
-
-func (f sourceFunc) StaleTrips(ctx context.Context, staleAfter time.Duration) ([]trip.PositionRequest, error) {
-	return f(ctx, staleAfter)
-}
 
 type manualTicker struct {
 	ticks <-chan time.Time
@@ -38,25 +34,25 @@ func newTestPoller(t *testing.T, settings Settings, src source, push gateway) *P
 
 func TestArrivalDuringDatabaseScanCancelsStaleResult(t *testing.T) {
 	ticks := make(chan time.Time)
-	scanning := make(chan struct{}, 1)
+	scanning := make(chan struct{})
 	results := make(chan []trip.PositionRequest)
-	calls := make(chan trip.PositionRequest, 2)
-	source := sourceFunc(func(ctx context.Context, staleAfter time.Duration) ([]trip.PositionRequest, error) {
-		if staleAfter != time.Minute {
-			return nil, fmt.Errorf("unexpected stale interval: %s", staleAfter)
-		}
-		scanning <- struct{}{}
-		select {
-		case candidates := <-results:
-			return candidates, nil
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
-	})
-	push := pushFunc(func(_ context.Context, job trip.PositionRequest) error {
-		calls <- job
-		return nil
-	})
+	sent := make(chan struct{})
+	fresh, stale := request(), request()
+	ctrl := gomock.NewController(t)
+	source := NewMocksource(ctrl)
+	source.EXPECT().StaleTrips(gomock.Any(), time.Minute).
+		DoAndReturn(func(ctx context.Context, _ time.Duration) ([]trip.PositionRequest, error) {
+			close(scanning)
+			select {
+			case candidates := <-results:
+				return candidates, nil
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		})
+	push := NewMockgateway(ctrl)
+	push.EXPECT().RequestPosition(gomock.Any(), stale).
+		Do(func(context.Context, trip.PositionRequest) { close(sent) }).Return(nil)
 	p := newTestPoller(t, Settings{
 		CheckInterval: time.Hour, StaleAfter: time.Minute,
 		RequestTimeout: time.Second, Workers: 1, QueueSize: 2,
@@ -66,7 +62,6 @@ func TestArrivalDuringDatabaseScanCancelsStaleResult(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	p.Start(ctx)
-	fresh, stale := request(), request()
 	sendTick(t, ctx, ticks)
 	select {
 	case <-scanning:
@@ -79,18 +74,13 @@ func TestArrivalDuringDatabaseScanCancelsStaleResult(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("scanner did not receive result")
 	}
-	sendTick(t, ctx, ticks)
+	select {
+	case <-sent:
+	case <-ctx.Done():
+		t.Fatal("stale trip was not sent")
+	}
 	if err := p.Stop(ctx); err != nil {
 		t.Fatal(err)
-	}
-
-	close(calls)
-	var sent []trip.PositionRequest
-	for job := range calls {
-		sent = append(sent, job)
-	}
-	if len(sent) != 1 || sent[0] != stale {
-		t.Fatalf("sent: %+v", sent)
 	}
 }
 
@@ -104,20 +94,19 @@ func sendTick(t *testing.T, ctx context.Context, ticks chan<- time.Time) {
 }
 
 func TestShutdownDrainsQueue(t *testing.T) {
-	calls := make(chan trip.PositionRequest, 3)
-	push := pushFunc(func(_ context.Context, job trip.PositionRequest) error {
-		calls <- job
-		return nil
-	})
-	src := sourceFunc(func(context.Context, time.Duration) ([]trip.PositionRequest, error) {
-		return nil, nil
-	})
+	ctrl := gomock.NewController(t)
+	src, push := NewMocksource(ctrl), NewMockgateway(ctrl)
+	first, second, third := request(), request(), request()
+	gomock.InOrder(
+		push.EXPECT().RequestPosition(gomock.Any(), first).Return(nil),
+		push.EXPECT().RequestPosition(gomock.Any(), second).Return(nil),
+		push.EXPECT().RequestPosition(gomock.Any(), third).Return(nil),
+	)
 	p := newTestPoller(t, Settings{CheckInterval: time.Hour, RequestTimeout: time.Second, Workers: 1, QueueSize: 3}, src, push)
-	jobs := make([]trip.PositionRequest, 0, 3)
-	for range 3 {
-		job := request()
-		p.pool.enqueue(t.Context(), job)
-		jobs = append(jobs, job)
+	for _, job := range []trip.PositionRequest{first, second, third} {
+		if got := p.pool.enqueue(t.Context(), job); got != queued {
+			t.Fatalf("enqueue: %s", got)
+		}
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
@@ -125,15 +114,54 @@ func TestShutdownDrainsQueue(t *testing.T) {
 	if err := p.Stop(ctx); err != nil {
 		t.Fatal(err)
 	}
+}
 
-	for _, want := range jobs {
-		select {
-		case got := <-calls:
-			if got != want {
-				t.Fatalf("job: got=%+v want=%+v", got, want)
-			}
-		default:
-			t.Fatal("task left in the queue")
+func TestParentCancellationStopsScannerAndPoolDuringPush(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	src, push := NewMocksource(ctrl), NewMockgateway(ctrl)
+	job := request()
+	src.EXPECT().StaleTrips(gomock.Any(), time.Minute).Return([]trip.PositionRequest{job}, nil)
+	sending := make(chan struct{})
+	push.EXPECT().RequestPosition(gomock.Any(), job).
+		DoAndReturn(func(ctx context.Context, _ trip.PositionRequest) error {
+			close(sending)
+			<-ctx.Done()
+			return ctx.Err()
+		})
+	p := newTestPoller(t, Settings{
+		CheckInterval: time.Hour, StaleAfter: time.Minute,
+		RequestTimeout: time.Minute, Workers: 1, QueueSize: 1,
+	}, src, push)
+	ticks := make(chan time.Time)
+	p.newTicker = func(time.Duration) ticker { return manualTicker{ticks: ticks} }
+	var logs bytes.Buffer
+	p.logger = slog.New(slog.NewTextHandler(&logs, nil))
+
+	deadline, stop := context.WithTimeout(t.Context(), 5*time.Second)
+	defer stop()
+	parent, cancel := context.WithCancel(deadline)
+	defer cancel()
+	p.Start(parent)
+	sendTick(t, deadline, ticks)
+	select {
+	case <-sending:
+	case <-deadline.Done():
+		t.Fatal("push did not start")
+	}
+
+	cancel()
+	if err := wait(deadline, p.scanDone); err != nil {
+		t.Fatalf("scanner did not stop: %v", err)
+	}
+	if err := wait(deadline, p.poolDone); err != nil {
+		t.Fatalf("pool did not stop: %v", err)
+	}
+	for _, event := range []string{
+		"position scanner started", "position scanner stopped",
+		"position worker pool started", "position worker pool stopped",
+	} {
+		if !strings.Contains(logs.String(), `level=INFO msg="`+event+`"`) {
+			t.Errorf("missing Info log %q", event)
 		}
 	}
 }

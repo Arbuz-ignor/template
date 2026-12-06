@@ -27,6 +27,11 @@ func decode(w http.ResponseWriter, r *http.Request) (api.PositionData, error) {
 	if err := json.Unmarshal(raw, &fields); err != nil || data.RecordedAt.IsZero() {
 		return data, badBody
 	}
+	for name := range fields {
+		if name != "coordinates" && name != "recorded_at" {
+			return data, badBody
+		}
+	}
 	var coordinates map[string]json.RawMessage
 	if err := json.Unmarshal(fields["coordinates"], &coordinates); err != nil {
 		return data, badBody

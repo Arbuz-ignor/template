@@ -2,7 +2,9 @@ package positions
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
+	"runtime/debug"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -16,10 +18,6 @@ import (
 	"github.com/Arbuz-ignor/template/internal/domain/trip"
 )
 
-type gateway interface {
-	RequestPosition(context.Context, trip.PositionRequest) error
-}
-
 type queueResult string
 
 const (
@@ -29,10 +27,9 @@ const (
 )
 
 type task struct {
-	request   trip.PositionRequest
-	scanSpan  trace.SpanContext
-	running   bool
-	cancelled bool
+	request  trip.PositionRequest
+	scanSpan trace.SpanContext
+	running  bool
 }
 
 type pool struct {
@@ -83,15 +80,14 @@ func (p *pool) cancel(id uuid.UUID) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if job := p.pending[id]; job != nil && !job.running {
-		job.cancelled = true
+		delete(p.pending, id)
 	}
 }
 
 func (p *pool) take(job *task) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if job.cancelled {
-		delete(p.pending, job.request.TripID)
+	if p.pending[job.request.TripID] != job {
 		return false
 	}
 	job.running = true
@@ -153,15 +149,26 @@ func (p *pool) handle(ctx context.Context, job *task) {
 	defer cancel()
 
 	requestCtx, pushSpan := p.signals.tracer.Start(requestCtx, "push.request_position", trace.WithSpanKind(trace.SpanKindClient))
+	defer pushSpan.End()
+
 	start := time.Now()
-	result := "success"
-	if err := p.push.RequestPosition(requestCtx, job.request); err != nil {
-		result = "error"
-		pushSpan.RecordError(err)
-		pushSpan.SetStatus(codes.Error, "push failed")
-		workerSpan.SetStatus(codes.Error, "push failed")
-		p.logger.WarnContext(requestCtx, "position push failed", "trip_id", job.request.TripID, "error", err)
+	var pushErr error
+	defer func() {
+		if problem := recover(); problem != nil {
+			pushErr = fmt.Errorf("position push panicked: %v", problem)
+			p.logger.ErrorContext(requestCtx, "position push panicked", "trip_id", job.request.TripID, "error", pushErr, "stack", string(debug.Stack()))
+		}
+		result := "success"
+		if pushErr != nil {
+			result = "error"
+			pushSpan.RecordError(pushErr)
+			pushSpan.SetStatus(codes.Error, "push failed")
+			workerSpan.SetStatus(codes.Error, "push failed")
+		}
+		p.signals.pushCompleted(requestCtx, result, time.Since(start))
+	}()
+
+	if pushErr = p.push.RequestPosition(requestCtx, job.request); pushErr != nil {
+		p.logger.WarnContext(requestCtx, "position push failed", "trip_id", job.request.TripID, "error", pushErr)
 	}
-	p.signals.pushCompleted(requestCtx, result, time.Since(start))
-	pushSpan.End()
 }

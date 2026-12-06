@@ -10,13 +10,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
-
-	"github.com/Arbuz-ignor/template/internal/domain/trip"
 )
-
-type source interface {
-	StaleTrips(context.Context, time.Duration) ([]trip.PositionRequest, error)
-}
 
 type ticker interface {
 	Ticks() <-chan time.Time
@@ -82,10 +76,14 @@ func (p *Poller) Start(ctx context.Context) {
 	p.scanDone, p.poolDone = make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(p.poolDone)
+		p.logger.InfoContext(poolCtx, "position worker pool started", "workers", p.settings.Workers)
+		defer p.logger.InfoContext(poolCtx, "position worker pool stopped")
 		p.pool.run(poolCtx)
 	}()
 	go func() {
 		defer close(p.scanDone)
+		p.logger.InfoContext(scanCtx, "position scanner started", "interval", p.settings.CheckInterval)
+		defer p.logger.InfoContext(scanCtx, "position scanner stopped")
 		p.runScanner(scanCtx)
 	}()
 }
