@@ -1,0 +1,60 @@
+package positions
+
+import (
+	"context"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/Arbuz-ignor/template/internal/domain/trip"
+)
+
+type repository interface {
+	Get(context.Context, uuid.UUID) (trip.Trip, error)
+	UpdateLastPosition(context.Context, uuid.UUID, time.Time) error
+	InsertPosition(context.Context, trip.Position) (trip.Position, error)
+	ListPositions(context.Context, uuid.UUID) ([]trip.Position, error)
+}
+
+type transactionManager interface {
+	Do(context.Context, func(context.Context) error) error
+}
+
+type Usecase struct {
+	repo repository
+	tx   transactionManager
+}
+
+func New(repo repository, tx transactionManager) *Usecase {
+	return &Usecase{repo: repo, tx: tx}
+}
+
+func (u *Usecase) Save(ctx context.Context, point trip.Position) (trip.Position, error) {
+	if err := point.Validate(time.Now()); err != nil {
+		return trip.Position{}, err
+	}
+
+	var saved trip.Position
+	err := u.tx.Do(ctx, func(ctx context.Context) error {
+		if err := u.repo.UpdateLastPosition(ctx, point.TripID, point.RecordedAt); err != nil {
+			return err
+		}
+		result, err := u.repo.InsertPosition(ctx, point)
+		saved = result
+		return err
+	})
+	if err != nil {
+		return trip.Position{}, err
+	}
+	return saved, nil
+}
+
+func (u *Usecase) List(ctx context.Context, id uuid.UUID) ([]trip.Position, error) {
+	if err := trip.ValidateTripID(id); err != nil {
+		return nil, err
+	}
+	if _, err := u.repo.Get(ctx, id); err != nil {
+		return nil, err
+	}
+	return u.repo.ListPositions(ctx, id)
+}

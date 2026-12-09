@@ -5,7 +5,7 @@ LINT := $(CURDIR)/.tools/bin/golangci-lint
 .PHONY: generate check-env migrate migrate-down run test test-integration test-db lint format tools
 
 generate:
-	go tool oapi-codegen -generate types,chi-server -include-operation-ids createTrip,getTrip,finishTrip,health,ready -package api -o internal/generated/api.gen.go contracts/openapi/trip-service.openapi.yaml
+	go tool oapi-codegen -generate types,chi-server -include-operation-ids createTrip,getTrip,finishTrip,createTripPosition,listTripPositions,health,ready -package api -o internal/generated/api.gen.go contracts/openapi/trip-service.openapi.yaml
 	go generate ./internal/...
 	@find internal \( -name 'mocks_test.go' -o -name 'api.gen.go' \) -exec sh -ec 'for file do awk "/^[[:space:]]*\\/\\// && !/^\\/\\/ Code generated/ { next } { print }" "$$file" > "$$file.tmp"; mv "$$file.tmp" "$$file"; done' sh {} +
 	gofmt -w internal/generated $$(find internal -name mocks_test.go)

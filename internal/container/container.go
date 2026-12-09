@@ -9,17 +9,21 @@ import (
 	"go.opentelemetry.io/otel/metric"
 
 	"github.com/Arbuz-ignor/template/internal/config"
+	"github.com/Arbuz-ignor/template/internal/gateway/push"
 	httpserver "github.com/Arbuz-ignor/template/internal/http"
 	"github.com/Arbuz-ignor/template/internal/http/middleware"
 	createhandler "github.com/Arbuz-ignor/template/internal/http/trip/create"
 	finishhandler "github.com/Arbuz-ignor/template/internal/http/trip/finish"
 	gethandler "github.com/Arbuz-ignor/template/internal/http/trip/get"
+	positionshandler "github.com/Arbuz-ignor/template/internal/http/trip/positions"
 	"github.com/Arbuz-ignor/template/internal/infra/postgres"
 	"github.com/Arbuz-ignor/template/internal/infra/telemetry"
 	triprepo "github.com/Arbuz-ignor/template/internal/repository/trip"
 	"github.com/Arbuz-ignor/template/internal/usecase/trip/create"
 	"github.com/Arbuz-ignor/template/internal/usecase/trip/finish"
 	"github.com/Arbuz-ignor/template/internal/usecase/trip/get"
+	"github.com/Arbuz-ignor/template/internal/usecase/trip/positions"
+	polling "github.com/Arbuz-ignor/template/internal/worker/positions"
 )
 
 type App struct {
@@ -27,9 +31,15 @@ type App struct {
 	Pool      *pgxpool.Pool
 	Logger    *slog.Logger
 	Telemetry *telemetry.Telemetry
+	Poller    *polling.Poller
+	Push      *push.Client
 }
 
 func New(ctx context.Context, cfg config.Config) (*App, error) {
+	pushClient, err := push.New(cfg.Positions.PushURL, cfg.Positions.RequestTimeout)
+	if err != nil {
+		return nil, err
+	}
 	signals, err := telemetry.New(ctx, cfg.LogLevel)
 	if err != nil {
 		return nil, err
@@ -73,10 +83,25 @@ func New(ctx context.Context, cfg config.Config) (*App, error) {
 	createTrip := create.New(repo, tx, logger, business)
 	getTrip := get.New(repo)
 	finishTrip := finish.New(repo, tx, logger, business)
+	poller, err := polling.New(polling.Settings{
+		CheckInterval:  cfg.Positions.CheckInterval,
+		StaleAfter:     cfg.Positions.StaleAfter,
+		RequestTimeout: cfg.Positions.RequestTimeout,
+		Workers:        cfg.Positions.Workers,
+		QueueSize:      cfg.Positions.QueueSize,
+	}, repo, pushClient, logger, signals.Traces.Tracer("trip-service/positions"), signals.Meters.Meter("trip-service/positions"))
+	if err != nil {
+		_ = signals.Shutdown(ctx)
+		pool.Close()
+		return nil, err
+	}
+	positionHandler := positionshandler.New(positions.New(repo, tx), poller.PositionSaved)
 	handlers := httpserver.Handlers{
-		Create: createhandler.New(createTrip).Handle,
-		Get:    gethandler.New(getTrip).Handle,
-		Finish: finishhandler.New(finishTrip).Handle,
+		Create:        createhandler.New(createTrip).Handle,
+		Get:           gethandler.New(getTrip).Handle,
+		Finish:        finishhandler.New(finishTrip).Handle,
+		SavePosition:  positionHandler.Save,
+		ListPositions: positionHandler.List,
 	}
 	router := httpserver.Router(
 		pool, handlers, cfg.DatabaseQueryTime,
@@ -93,5 +118,5 @@ func New(ctx context.Context, cfg config.Config) (*App, error) {
 		WriteTimeout:      cfg.HTTPWriteTimeout,
 		IdleTimeout:       cfg.HTTPIdleTimeout,
 	}
-	return &App{Server: server, Pool: pool, Logger: logger, Telemetry: signals}, nil
+	return &App{Server: server, Pool: pool, Logger: logger, Telemetry: signals, Poller: poller, Push: pushClient}, nil
 }

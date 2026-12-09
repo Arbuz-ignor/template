@@ -9,8 +9,9 @@ import (
 )
 
 const (
-	Active    = "active"
-	Completed = "completed"
+	Active      = "active"
+	Completed   = "completed"
+	nonzeroUUID = "must be a nonzero UUID"
 )
 
 var (
@@ -31,23 +32,24 @@ type Coordinates struct {
 	Longitude float64
 }
 type Trip struct {
-	ID         uuid.UUID
-	UserID     uuid.UUID
-	DriverID   uuid.UUID
-	StartPoint Coordinates
-	EndPoint   Coordinates
-	Price      int64
-	Status     string
-	StartedAt  time.Time
-	FinishedAt *time.Time
+	ID             uuid.UUID
+	UserID         uuid.UUID
+	DriverID       uuid.UUID
+	StartPoint     Coordinates
+	EndPoint       Coordinates
+	Price          int64
+	Status         string
+	StartedAt      time.Time
+	FinishedAt     *time.Time
+	LastPositionAt *time.Time
 }
 
 func (t Trip) Validate() error {
 	if t.UserID == uuid.Nil {
-		return &ValidationError{Field: "user_id", Reason: "must be a nonzero UUID"}
+		return &ValidationError{Field: "user_id", Reason: nonzeroUUID}
 	}
 	if t.DriverID == uuid.Nil {
-		return &ValidationError{Field: "driver_id", Reason: "must be a nonzero UUID"}
+		return &ValidationError{Field: "driver_id", Reason: nonzeroUUID}
 	}
 	if t.Price < 0 {
 		return &ValidationError{Field: "price", Reason: "must be nonnegative"}

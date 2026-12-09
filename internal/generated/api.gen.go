@@ -55,6 +55,12 @@ type HealthResponse struct {
 
 type HealthResponseStatus string
 
+type PositionData struct {
+	Coordinates Coordinates `json:"coordinates"`
+
+	RecordedAt time.Time `json:"recorded_at"`
+}
+
 type Problem struct {
 	Code     string  `json:"code"`
 	Detail   *string `json:"detail,omitempty"`
@@ -91,6 +97,18 @@ type TripData struct {
 	UserId     openapi_types.UUID `json:"user_id"`
 }
 
+type TripPosition struct {
+	Coordinates Coordinates `json:"coordinates"`
+	Id          int64       `json:"id"`
+
+	RecordedAt time.Time          `json:"recorded_at"`
+	TripId     openapi_types.UUID `json:"trip_id"`
+}
+
+type TripPositionsResponse struct {
+	Positions []TripPosition `json:"positions"`
+}
+
 type TripStatus string
 
 type IdempotencyKey = openapi_types.UUID
@@ -113,10 +131,14 @@ type CreateTripParams struct {
 
 type CreateTripJSONRequestBody = TripData
 
+type CreateTripPositionJSONRequestBody = PositionData
+
 type ServerInterface interface {
 	CreateTrip(w http.ResponseWriter, r *http.Request, params CreateTripParams)
 	GetTrip(w http.ResponseWriter, r *http.Request, tripId TripId)
 	FinishTrip(w http.ResponseWriter, r *http.Request, tripId TripId)
+	ListTripPositions(w http.ResponseWriter, r *http.Request, tripId TripId)
+	CreateTripPosition(w http.ResponseWriter, r *http.Request, tripId TripId)
 	Health(w http.ResponseWriter, r *http.Request)
 	Ready(w http.ResponseWriter, r *http.Request)
 }
@@ -132,6 +154,14 @@ func (_ Unimplemented) GetTrip(w http.ResponseWriter, r *http.Request, tripId Tr
 }
 
 func (_ Unimplemented) FinishTrip(w http.ResponseWriter, r *http.Request, tripId TripId) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+func (_ Unimplemented) ListTripPositions(w http.ResponseWriter, r *http.Request, tripId TripId) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+func (_ Unimplemented) CreateTripPosition(w http.ResponseWriter, r *http.Request, tripId TripId) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -228,6 +258,54 @@ func (siw *ServerInterfaceWrapper) FinishTrip(w http.ResponseWriter, r *http.Req
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.FinishTrip(w, r, tripId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+func (siw *ServerInterfaceWrapper) ListTripPositions(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	var tripId TripId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "tripId", chi.URLParam(r, "tripId"), &tripId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "tripId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListTripPositions(w, r, tripId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+func (siw *ServerInterfaceWrapper) CreateTripPosition(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	var tripId TripId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "tripId", chi.URLParam(r, "tripId"), &tripId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "tripId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.CreateTripPosition(w, r, tripId)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -387,6 +465,12 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 	})
 	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/ready", wrapper.Ready)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/api/v1/trips/{tripId}/positions", wrapper.ListTripPositions)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/api/v1/trips/{tripId}/positions", wrapper.CreateTripPosition)
 	})
 
 	return r
