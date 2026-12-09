@@ -15,6 +15,9 @@ func validEnvironment() map[string]string {
 		"DATABASE_MAX_CONNS": "10", "DATABASE_MIN_CONNS": "2",
 		"DATABASE_MAX_CONN_LIFETIME": "30m", "DATABASE_CONNECT_TIMEOUT": "5s",
 		"DATABASE_QUERY_TIMEOUT": "3s",
+		"BROKER_BROKERS":         "localhost:9092", "BROKER_TIMEOUT": "3s",
+		"TRIP_EVENTS_TOPIC": "events", "TRIP_COMMANDS_TOPIC": "commands",
+		"TRIP_COMMANDS_DLQ_TOPIC": "dlq", "CONSUMER_GROUP": "trip-service",
 	}
 }
 

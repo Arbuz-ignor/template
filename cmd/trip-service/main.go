@@ -78,6 +78,7 @@ func shutdown(ctx context.Context, app *container.App) error {
 	}
 	errPoller := app.Poller.Stop(ctx)
 	errPush := app.Push.Close()
+	app.Publisher.Close()
 	errTelemetry := app.Telemetry.Shutdown(ctx)
 	poolClosed := make(chan struct{})
 	go func() {

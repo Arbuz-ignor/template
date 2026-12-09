@@ -23,6 +23,7 @@ import (
 	finishhandler "github.com/Arbuz-ignor/template/internal/http/trip/finish"
 	gethandler "github.com/Arbuz-ignor/template/internal/http/trip/get"
 	positionshandler "github.com/Arbuz-ignor/template/internal/http/trip/positions"
+	"github.com/Arbuz-ignor/template/internal/infra/kafka"
 	"github.com/Arbuz-ignor/template/internal/infra/postgres"
 	"github.com/Arbuz-ignor/template/internal/infra/rpctrace"
 	"github.com/Arbuz-ignor/template/internal/infra/telemetry"
@@ -43,6 +44,7 @@ type App struct {
 	Telemetry *telemetry.Telemetry
 	Poller    *polling.Poller
 	Push      *push.Client
+	Publisher *kafka.Publisher
 }
 
 func New(ctx context.Context, cfg config.Config) (app *App, err error) {
@@ -124,6 +126,12 @@ func New(ctx context.Context, cfg config.Config) (app *App, err error) {
 		pool.Close()
 		return nil, err
 	}
+	publisher, err := kafka.NewPublisher(cfg.Broker, logger, signals.Meters.Meter("trip-service/kafka"))
+	if err != nil {
+		pool.Close()
+		return nil, err
+	}
+	finishTrip.OnCompleted(publisher.Completed)
 	grpcServer := grpc.NewServer(grpc.UnaryInterceptor(rpc.Unary), grpc.StreamInterceptor(rpc.Stream))
 	tripv1.RegisterTripServiceServer(grpcServer, tripgrpc.New(createTrip, getTrip, finishTrip, points))
 	healthServer := health.NewServer()
@@ -152,5 +160,5 @@ func New(ctx context.Context, cfg config.Config) (app *App, err error) {
 		WriteTimeout:      cfg.HTTPWriteTimeout,
 		IdleTimeout:       cfg.HTTPIdleTimeout,
 	}
-	return &App{Server: server, GRPC: grpcServer, Health: healthServer, Pool: pool, Logger: logger, Telemetry: signals, Poller: poller, Push: pushClient}, nil
+	return &App{Server: server, GRPC: grpcServer, Health: healthServer, Pool: pool, Logger: logger, Telemetry: signals, Poller: poller, Push: pushClient, Publisher: publisher}, nil
 }

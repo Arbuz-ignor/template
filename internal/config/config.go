@@ -95,7 +95,10 @@ func load(getenv func(string) string) (Config, error) {
 	if c.DatabaseMinConns > c.DatabaseMaxConns {
 		return c, fmt.Errorf("DATABASE_MIN_CONNS must not exceed DATABASE_MAX_CONNS")
 	}
-	c.Positions, err = loadPositionPolling(getenv)
+	if c.Positions, err = loadPositionPolling(getenv); err != nil {
+		return c, err
+	}
+	c.Broker, err = loadBroker(getenv)
 	return c, err
 }
 
