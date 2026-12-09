@@ -6,6 +6,7 @@ import (
 
 	"github.com/google/uuid"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
 	"github.com/Arbuz-ignor/template/internal/domain/trip"
@@ -110,6 +111,9 @@ func (s *Server) WatchTripPositions(req *tripv1.WatchTripPositionsRequest, strea
 	}
 	if current.Status == trip.Completed {
 		return rpcError(trip.ErrCompleted)
+	}
+	if err := stream.SendHeader(metadata.MD{}); err != nil {
+		return err
 	}
 	return sendPositions(ctx, sub, stream.Send)
 }

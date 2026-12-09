@@ -4,26 +4,12 @@ import (
 	"context"
 	"errors"
 
-	"github.com/google/uuid"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
 	"github.com/Arbuz-ignor/template/internal/domain/trip"
 	tripv1 "github.com/Arbuz-ignor/template/internal/generated/trip/v1"
 )
-
-type createTrip interface {
-	Execute(context.Context, trip.Trip) (trip.Trip, error)
-}
-
-type readTrip interface {
-	Execute(context.Context, uuid.UUID) (trip.Trip, error)
-}
-
-type positions interface {
-	Save(context.Context, trip.Position) (trip.Position, error)
-	List(context.Context, uuid.UUID) ([]trip.Position, error)
-}
 
 type Server struct {
 	tripv1.UnimplementedTripServiceServer
