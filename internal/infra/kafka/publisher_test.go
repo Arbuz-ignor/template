@@ -1,12 +1,20 @@
 package kafka
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"log/slog"
+	"net"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/twmb/franz-go/pkg/kgo"
+	metricnoop "go.opentelemetry.io/otel/metric/noop"
+	tracenoop "go.opentelemetry.io/otel/trace/noop"
 
+	"github.com/Arbuz-ignor/template/internal/config"
 	"github.com/Arbuz-ignor/template/internal/domain/trip"
 )
 
@@ -33,5 +41,24 @@ func TestCompletedRecord(t *testing.T) {
 	if event.EventID == uuid.Nil || event.EventType != completedType || headers["event_id"] != event.EventID.String() ||
 		headers["event_type"] != completedType || headers["content-type"] != "application/json" {
 		t.Fatalf("unexpected headers: %v", headers)
+	}
+}
+
+func TestPublishWaitIsBounded(t *testing.T) {
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = listener.Close() }()
+	publisher, err := NewPublisher(config.Broker{Addresses: []string{listener.Addr().String()}, Timeout: time.Second},
+		slog.New(slog.DiscardHandler), metricnoop.NewMeterProvider().Meter("test"), tracenoop.NewTracerProvider().Tracer("test"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer publisher.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
+	defer cancel()
+	if err := publisher.Publish(ctx, &kgo.Record{Topic: "unavailable"}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("publish should stop on deadline, got %v", err)
 	}
 }

@@ -43,7 +43,11 @@ func NewPublisher(cfg config.Broker, logger *slog.Logger, meter metric.Meter, tr
 	if err != nil {
 		return nil, err
 	}
-	client, err := kgo.NewClient(kgo.SeedBrokers(cfg.Addresses...), kgo.RecordDeliveryTimeout(cfg.Timeout))
+	client, err := kgo.NewClient(
+		kgo.SeedBrokers(cfg.Addresses...), kgo.RecordDeliveryTimeout(cfg.Timeout),
+		kgo.DialTimeout(cfg.Timeout), kgo.RequestTimeoutOverhead(cfg.Timeout),
+		kgo.MaxBufferedRecords(128),
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -60,7 +64,14 @@ func (p *Publisher) Publish(ctx context.Context, record *kgo.Record) error {
 	defer span.End()
 	(propagation.TraceContext{}).Inject(ctx, recordHeaders{record: record})
 	start := time.Now()
-	err := p.client.ProduceSync(ctx, record).FirstErr()
+	result := make(chan error, 1)
+	p.client.TryProduce(ctx, record, func(_ *kgo.Record, err error) { result <- err })
+	var err error
+	select {
+	case err = <-result:
+	case <-ctx.Done():
+		err = ctx.Err()
+	}
 	if err != nil {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, "publish failed")

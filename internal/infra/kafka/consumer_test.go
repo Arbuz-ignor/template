@@ -3,6 +3,8 @@ package kafka
 import (
 	"context"
 	"errors"
+	"io"
+	"log/slog"
 	"testing"
 
 	"github.com/twmb/franz-go/pkg/kgo"
@@ -11,6 +13,16 @@ import (
 )
 
 func TestMain(m *testing.M) { goleak.VerifyTestMain(m) }
+
+func TestGroupSessionErrorKeepsConsumerClient(t *testing.T) {
+	consumer := &Consumer{logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	batch := kgo.Fetches{{Topics: []kgo.FetchTopic{{Partitions: []kgo.FetchPartition{{
+		Err: &kgo.ErrGroupSession{Err: errors.New("broker unavailable")},
+	}}}}}}
+	if err := consumer.handleBatch(t.Context(), t.Context(), nil, batch); err != nil {
+		t.Fatalf("the client can rejoin on its own: %v", err)
+	}
+}
 
 func TestCommitStopsAtFirstUnprocessedRecordInEachPartition(t *testing.T) {
 	failure := errors.New("DLQ write failed")

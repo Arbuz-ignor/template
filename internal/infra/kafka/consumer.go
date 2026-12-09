@@ -89,7 +89,12 @@ func (c *Consumer) consume(read, work context.Context) error {
 	if err != nil {
 		return err
 	}
-	defer client.CloseAllowingRebalance()
+	defer func() {
+		leave, cancel := context.WithTimeout(work, c.cfg.Timeout)
+		defer cancel()
+		_ = client.LeaveGroupContext(leave)
+		client.CloseAllowingRebalance()
+	}()
 	admin := kadm.NewClient(client)
 	var nextLag time.Time
 	for read.Err() == nil {
@@ -113,7 +118,13 @@ func (c *Consumer) handleBatch(read, work context.Context, client *kgo.Client, b
 	parts := make([]kgo.FetchTopicPartition, 0, pollBatch)
 	var fetchErr error
 	batch.EachPartition(func(part kgo.FetchTopicPartition) {
-		if part.Err != nil && !errors.Is(part.Err, context.Canceled) && !errors.Is(part.Err, context.DeadlineExceeded) {
+		var sessionErr *kgo.ErrGroupSession
+		var dataLoss *kgo.ErrDataLoss
+		switch {
+		case part.Err == nil, errors.Is(part.Err, context.Canceled), errors.Is(part.Err, context.DeadlineExceeded):
+		case errors.As(part.Err, &sessionErr), errors.As(part.Err, &dataLoss):
+			c.logger.WarnContext(read, "Kafka consumer recovering", "error", part.Err)
+		default:
 			fetchErr = errors.Join(fetchErr, part.Err)
 		}
 		if len(part.Records) > 0 {
