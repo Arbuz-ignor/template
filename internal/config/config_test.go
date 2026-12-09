@@ -10,7 +10,7 @@ func validEnvironment() map[string]string {
 		"HTTP_ADDR": ":8080", "GRPC_ADDR": ":9091", "HTTP_READ_TIMEOUT": "10s",
 		"HTTP_READ_HEADER_TIMEOUT": "5s", "HTTP_WRITE_TIMEOUT": "15s",
 		"HTTP_IDLE_TIMEOUT": "60s", "LOG_LEVEL": "info",
-		"PUSH_HTTP_URL":    "http://localhost:8090",
+		"PUSH_GRPC_ADDR":   "localhost:9095",
 		"SHUTDOWN_TIMEOUT": "10s", "DATABASE_URL": "postgres://local/test",
 		"DATABASE_MAX_CONNS": "10", "DATABASE_MIN_CONNS": "2",
 		"DATABASE_MAX_CONN_LIFETIME": "30m", "DATABASE_CONNECT_TIMEOUT": "5s",

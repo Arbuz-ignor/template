@@ -45,15 +45,29 @@ type App struct {
 	Push      *push.Client
 }
 
-func New(ctx context.Context, cfg config.Config) (*App, error) {
-	pushClient, err := push.New(cfg.Positions.PushURL, cfg.Positions.RequestTimeout)
-	if err != nil {
-		return nil, err
-	}
+func New(ctx context.Context, cfg config.Config) (app *App, err error) {
 	signals, err := telemetry.New(ctx, cfg.LogLevel)
 	if err != nil {
 		return nil, err
 	}
+	defer func() {
+		if err != nil {
+			_ = signals.Shutdown(ctx)
+		}
+	}()
+	clientTrace, err := rpctrace.NewClient(signals.Traces.Tracer("trip-service/push"), signals.Meters.Meter("trip-service/push"))
+	if err != nil {
+		return nil, err
+	}
+	pushClient, err := push.New(cfg.Positions.PushGRPCAddr, cfg.Positions.RequestTimeout, clientTrace)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if err != nil {
+			_ = pushClient.Close()
+		}
+	}()
 	logger := signals.Logger
 	dbTracer, err := telemetry.NewDatabaseTracer(signals.Traces, signals.Meters)
 	if err != nil {
@@ -61,19 +75,16 @@ func New(ctx context.Context, cfg config.Config) (*App, error) {
 	}
 	pool, err := postgres.Open(ctx, cfg, dbTracer)
 	if err != nil {
-		_ = signals.Shutdown(ctx)
 		return nil, err
 	}
 	business, err := telemetry.NewBusiness(signals.Meters.Meter("trip-service/business"))
 	if err != nil {
 		pool.Close()
-		_ = signals.Shutdown(ctx)
 		return nil, err
 	}
 	middlewares, err := middleware.New(logger, signals.Traces, signals.Meters)
 	if err != nil {
 		pool.Close()
-		_ = signals.Shutdown(ctx)
 		return nil, err
 	}
 	repo := triprepo.NewRepository(pool, cfg.DatabaseQueryTime)
@@ -86,7 +97,6 @@ func New(ctx context.Context, cfg config.Config) (*App, error) {
 	}))
 	if err != nil {
 		pool.Close()
-		_ = signals.Shutdown(ctx)
 		return nil, err
 	}
 	tx := postgres.NewTxManager(pool, cfg.DatabaseQueryTime)
@@ -101,7 +111,6 @@ func New(ctx context.Context, cfg config.Config) (*App, error) {
 		QueueSize:      cfg.Positions.QueueSize,
 	}, repo, pushClient, logger, signals.Traces.Tracer("trip-service/positions"), signals.Meters.Meter("trip-service/positions"))
 	if err != nil {
-		_ = signals.Shutdown(ctx)
 		pool.Close()
 		return nil, err
 	}
@@ -113,7 +122,6 @@ func New(ctx context.Context, cfg config.Config) (*App, error) {
 	rpc, err := rpctrace.NewServer(signals.Traces.Tracer("trip-service/grpc"), signals.Meters.Meter("trip-service/grpc"), logger)
 	if err != nil {
 		pool.Close()
-		_ = signals.Shutdown(ctx)
 		return nil, err
 	}
 	grpcServer := grpc.NewServer(grpc.UnaryInterceptor(rpc.Unary), grpc.StreamInterceptor(rpc.Stream))

@@ -13,7 +13,7 @@ type PositionPolling struct {
 	CheckInterval  time.Duration
 	StaleAfter     time.Duration
 	RequestTimeout time.Duration
-	PushURL        string
+	PushGRPCAddr   string
 	Workers        int
 	QueueSize      int
 }
@@ -134,7 +134,7 @@ func positiveInt(getenv func(string) string, name string) (int32, error) {
 func loadPositionPolling(getenv func(string) string) (PositionPolling, error) {
 	var cfg PositionPolling
 	var err error
-	if cfg.PushURL, err = required(getenv, "PUSH_HTTP_URL"); err != nil {
+	if cfg.PushGRPCAddr, err = required(getenv, "PUSH_GRPC_ADDR"); err != nil {
 		return cfg, err
 	}
 	defaults := map[string]string{

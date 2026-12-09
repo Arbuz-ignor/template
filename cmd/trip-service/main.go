@@ -77,7 +77,7 @@ func shutdown(ctx context.Context, app *container.App) error {
 		<-grpcStopped
 	}
 	errPoller := app.Poller.Stop(ctx)
-	app.Push.Close()
+	errPush := app.Push.Close()
 	errTelemetry := app.Telemetry.Shutdown(ctx)
 	poolClosed := make(chan struct{})
 	go func() {
@@ -86,8 +86,8 @@ func shutdown(ctx context.Context, app *container.App) error {
 	}()
 	select {
 	case <-poolClosed:
-		return errors.Join(errHTTP, errPoller, errTelemetry)
+		return errors.Join(errHTTP, errPoller, errPush, errTelemetry)
 	case <-ctx.Done():
-		return errors.Join(errHTTP, errPoller, errTelemetry, ctx.Err())
+		return errors.Join(errHTTP, errPoller, errPush, errTelemetry, ctx.Err())
 	}
 }
