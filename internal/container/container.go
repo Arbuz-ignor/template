@@ -13,6 +13,7 @@ import (
 	"google.golang.org/grpc/reflection"
 
 	"github.com/Arbuz-ignor/template/internal/config"
+	"github.com/Arbuz-ignor/template/internal/consumer/tripcommands"
 	"github.com/Arbuz-ignor/template/internal/domain/trip"
 	"github.com/Arbuz-ignor/template/internal/gateway/push"
 	tripv1 "github.com/Arbuz-ignor/template/internal/generated/trip/v1"
@@ -45,6 +46,7 @@ type App struct {
 	Poller    *polling.Poller
 	Push      *push.Client
 	Publisher *kafka.Publisher
+	Consumer  *kafka.Consumer
 }
 
 func New(ctx context.Context, cfg config.Config) (app *App, err error) {
@@ -131,6 +133,18 @@ func New(ctx context.Context, cfg config.Config) (app *App, err error) {
 		pool.Close()
 		return nil, err
 	}
+	commandHandler, err := tripcommands.New(create.NewCommand(createTrip, repo), publisher, cfg.Broker.DLQTopic, logger, signals.Meters.Meter("trip-service/kafka"))
+	if err != nil {
+		publisher.Close()
+		pool.Close()
+		return nil, err
+	}
+	consumer, err := kafka.NewConsumer(cfg.Broker, commandHandler.Handle, logger, signals.Meters.Meter("trip-service/kafka"))
+	if err != nil {
+		publisher.Close()
+		pool.Close()
+		return nil, err
+	}
 	finishTrip.OnCompleted(publisher.Completed)
 	grpcServer := grpc.NewServer(grpc.UnaryInterceptor(rpc.Unary), grpc.StreamInterceptor(rpc.Stream))
 	tripv1.RegisterTripServiceServer(grpcServer, tripgrpc.New(createTrip, getTrip, finishTrip, points))
@@ -160,5 +174,5 @@ func New(ctx context.Context, cfg config.Config) (app *App, err error) {
 		WriteTimeout:      cfg.HTTPWriteTimeout,
 		IdleTimeout:       cfg.HTTPIdleTimeout,
 	}
-	return &App{Server: server, GRPC: grpcServer, Health: healthServer, Pool: pool, Logger: logger, Telemetry: signals, Poller: poller, Push: pushClient, Publisher: publisher}, nil
+	return &App{Server: server, GRPC: grpcServer, Health: healthServer, Pool: pool, Logger: logger, Telemetry: signals, Poller: poller, Push: pushClient, Publisher: publisher, Consumer: consumer}, nil
 }

@@ -41,6 +41,7 @@ func run() error {
 		return err
 	}
 	app.Poller.Start(context.WithoutCancel(ctx))
+	app.Consumer.Start(context.WithoutCancel(ctx))
 	server, logger := app.Server, app.Logger
 	serveErr := make(chan error, 2)
 	go func() { serveErr <- server.ListenAndServe() }()
@@ -76,6 +77,7 @@ func shutdown(ctx context.Context, app *container.App) error {
 		app.GRPC.Stop()
 		<-grpcStopped
 	}
+	errConsumer := app.Consumer.Stop(ctx)
 	errPoller := app.Poller.Stop(ctx)
 	errPush := app.Push.Close()
 	app.Publisher.Close()
@@ -87,8 +89,8 @@ func shutdown(ctx context.Context, app *container.App) error {
 	}()
 	select {
 	case <-poolClosed:
-		return errors.Join(errHTTP, errPoller, errPush, errTelemetry)
+		return errors.Join(errHTTP, errConsumer, errPoller, errPush, errTelemetry)
 	case <-ctx.Done():
-		return errors.Join(errHTTP, errPoller, errPush, errTelemetry, ctx.Err())
+		return errors.Join(errHTTP, errConsumer, errPoller, errPush, errTelemetry, ctx.Err())
 	}
 }
