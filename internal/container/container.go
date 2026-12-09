@@ -128,7 +128,7 @@ func New(ctx context.Context, cfg config.Config) (app *App, err error) {
 		pool.Close()
 		return nil, err
 	}
-	publisher, err := kafka.NewPublisher(cfg.Broker, logger, signals.Meters.Meter("trip-service/kafka"))
+	publisher, err := kafka.NewPublisher(cfg.Broker, logger, signals.Meters.Meter("trip-service/kafka"), signals.Traces.Tracer("trip-service/kafka"))
 	if err != nil {
 		pool.Close()
 		return nil, err
@@ -139,7 +139,7 @@ func New(ctx context.Context, cfg config.Config) (app *App, err error) {
 		pool.Close()
 		return nil, err
 	}
-	consumer, err := kafka.NewConsumer(cfg.Broker, commandHandler.Handle, logger, signals.Meters.Meter("trip-service/kafka"))
+	consumer, err := kafka.NewConsumer(cfg.Broker, commandHandler.Handle, logger, signals.Meters.Meter("trip-service/kafka"), signals.Traces.Tracer("trip-service/kafka"))
 	if err != nil {
 		publisher.Close()
 		pool.Close()

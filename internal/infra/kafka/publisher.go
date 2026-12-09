@@ -10,16 +10,23 @@ import (
 	"github.com/google/uuid"
 	"github.com/twmb/franz-go/pkg/kgo"
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/Arbuz-ignor/template/internal/config"
 	"github.com/Arbuz-ignor/template/internal/domain/trip"
 )
 
-const completedType = "trip.completed"
+const (
+	completedType = "trip.completed"
+	destination   = "messaging.destination.name"
+)
 
 type Publisher struct {
 	client   *kgo.Client
+	tracer   trace.Tracer
 	topic    string
 	timeout  time.Duration
 	logger   *slog.Logger
@@ -27,7 +34,7 @@ type Publisher struct {
 	events   metric.Int64Counter
 }
 
-func NewPublisher(cfg config.Broker, logger *slog.Logger, meter metric.Meter) (*Publisher, error) {
+func NewPublisher(cfg config.Broker, logger *slog.Logger, meter metric.Meter, tracer trace.Tracer) (*Publisher, error) {
 	duration, err := meter.Float64Histogram("messaging.publish.duration", metric.WithUnit("s"))
 	if err != nil {
 		return nil, err
@@ -40,7 +47,7 @@ func NewPublisher(cfg config.Broker, logger *slog.Logger, meter metric.Meter) (*
 	if err != nil {
 		return nil, err
 	}
-	return &Publisher{client: client, topic: cfg.EventsTopic, timeout: cfg.Timeout, logger: logger, duration: duration, events: events}, nil
+	return &Publisher{client: client, tracer: tracer, topic: cfg.EventsTopic, timeout: cfg.Timeout, logger: logger, duration: duration, events: events}, nil
 }
 
 func (p *Publisher) Close() { p.client.Close() }
@@ -48,9 +55,17 @@ func (p *Publisher) Close() { p.client.Close() }
 func (p *Publisher) Publish(ctx context.Context, record *kgo.Record) error {
 	ctx, cancel := context.WithTimeout(ctx, p.timeout)
 	defer cancel()
+	attr := attribute.String(destination, record.Topic)
+	ctx, span := p.tracer.Start(ctx, "publish", trace.WithSpanKind(trace.SpanKindProducer), trace.WithAttributes(attr))
+	defer span.End()
+	(propagation.TraceContext{}).Inject(ctx, recordHeaders{record: record})
 	start := time.Now()
 	err := p.client.ProduceSync(ctx, record).FirstErr()
-	p.duration.Record(ctx, time.Since(start).Seconds(), metric.WithAttributes(attribute.String("messaging.destination.name", record.Topic)))
+	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, "publish failed")
+	}
+	p.duration.Record(ctx, time.Since(start).Seconds(), metric.WithAttributes(attr))
 	return err
 }
 

@@ -10,7 +10,11 @@ import (
 
 	"github.com/twmb/franz-go/pkg/kadm"
 	"github.com/twmb/franz-go/pkg/kgo"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/Arbuz-ignor/template/internal/config"
 )
@@ -19,6 +23,7 @@ const pollBatch = 8
 
 type Consumer struct {
 	cfg    config.Broker
+	tracer trace.Tracer
 	handle func(context.Context, *kgo.Record) error
 	logger *slog.Logger
 	lag    metric.Int64Gauge
@@ -28,12 +33,12 @@ type Consumer struct {
 	done     chan struct{}
 }
 
-func NewConsumer(cfg config.Broker, handle func(context.Context, *kgo.Record) error, logger *slog.Logger, meter metric.Meter) (*Consumer, error) {
+func NewConsumer(cfg config.Broker, handle func(context.Context, *kgo.Record) error, logger *slog.Logger, meter metric.Meter, tracer trace.Tracer) (*Consumer, error) {
 	lag, err := meter.Int64Gauge("tripgo.consumer.lag")
 	if err != nil {
 		return nil, err
 	}
-	return &Consumer{cfg: cfg, handle: handle, logger: logger, lag: lag}, nil
+	return &Consumer{cfg: cfg, tracer: tracer, handle: handle, logger: logger, lag: lag}, nil
 }
 
 func (c *Consumer) Start(ctx context.Context) {
@@ -140,7 +145,7 @@ func (c *Consumer) processBatch(read, work context.Context, parts []kgo.FetchTop
 				if read.Err() != nil || work.Err() != nil {
 					return
 				}
-				if err := c.handle(work, record); err != nil {
+				if err := c.process(work, record); err != nil {
 					results[index].err = err
 					return
 				}
@@ -171,4 +176,16 @@ func (c *Consumer) recordLag(ctx context.Context, admin *kadm.Client) {
 	if ok && group.Error() == nil {
 		c.lag.Record(ctx, group.Lag.Total())
 	}
+}
+
+func (c *Consumer) process(ctx context.Context, record *kgo.Record) error {
+	ctx = (propagation.TraceContext{}).Extract(ctx, recordHeaders{record: record})
+	ctx, span := c.tracer.Start(ctx, "consume", trace.WithSpanKind(trace.SpanKindConsumer), trace.WithAttributes(attribute.String("messaging.source.name", record.Topic)))
+	defer span.End()
+	if err := c.handle(ctx, record); err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, "consume failed")
+		return err
+	}
+	return nil
 }
