@@ -47,6 +47,7 @@ type App struct {
 	Push      *push.Client
 	Publisher *kafka.Publisher
 	Consumer  *kafka.Consumer
+	Watchers  *tripgrpc.Watchers
 }
 
 func New(ctx context.Context, cfg config.Config) (app *App, err error) {
@@ -118,9 +119,11 @@ func New(ctx context.Context, cfg config.Config) (app *App, err error) {
 		pool.Close()
 		return nil, err
 	}
+	watchers := tripgrpc.NewWatchers()
 	points := positions.New(repo, tx)
 	points.OnSaved(func(ctx context.Context, point trip.Position) {
 		poller.PositionSaved(ctx, point.TripID)
+		watchers.Publish(point)
 	})
 	positionHandler := positionshandler.New(points)
 	rpc, err := rpctrace.NewServer(signals.Traces.Tracer("trip-service/grpc"), signals.Meters.Meter("trip-service/grpc"), logger)
@@ -145,9 +148,12 @@ func New(ctx context.Context, cfg config.Config) (app *App, err error) {
 		pool.Close()
 		return nil, err
 	}
-	finishTrip.OnCompleted(publisher.Completed)
+	finishTrip.OnCompleted(func(ctx context.Context, value trip.Trip) {
+		watchers.Finish(value.ID)
+		publisher.Completed(ctx, value)
+	})
 	grpcServer := grpc.NewServer(grpc.UnaryInterceptor(rpc.Unary), grpc.StreamInterceptor(rpc.Stream))
-	tripv1.RegisterTripServiceServer(grpcServer, tripgrpc.New(createTrip, getTrip, finishTrip, points))
+	tripv1.RegisterTripServiceServer(grpcServer, tripgrpc.New(createTrip, getTrip, finishTrip, points, watchers))
 	healthServer := health.NewServer()
 	healthServer.SetServingStatus(tripv1.TripService_ServiceDesc.ServiceName, healthv1.HealthCheckResponse_SERVING)
 	healthv1.RegisterHealthServer(grpcServer, healthServer)
@@ -174,5 +180,5 @@ func New(ctx context.Context, cfg config.Config) (app *App, err error) {
 		WriteTimeout:      cfg.HTTPWriteTimeout,
 		IdleTimeout:       cfg.HTTPIdleTimeout,
 	}
-	return &App{Server: server, GRPC: grpcServer, Health: healthServer, Pool: pool, Logger: logger, Telemetry: signals, Poller: poller, Push: pushClient, Publisher: publisher, Consumer: consumer}, nil
+	return &App{Server: server, GRPC: grpcServer, Health: healthServer, Pool: pool, Logger: logger, Telemetry: signals, Poller: poller, Push: pushClient, Publisher: publisher, Consumer: consumer, Watchers: watchers}, nil
 }

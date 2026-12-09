@@ -27,14 +27,15 @@ type positions interface {
 
 type Server struct {
 	tripv1.UnimplementedTripServiceServer
-	create createTrip
-	get    readTrip
-	finish readTrip
-	points positions
+	create   createTrip
+	get      readTrip
+	finish   readTrip
+	points   positions
+	watchers *Watchers
 }
 
-func New(create createTrip, get, finish readTrip, points positions) *Server {
-	return &Server{create: create, get: get, finish: finish, points: points}
+func New(create createTrip, get, finish readTrip, points positions, watchers *Watchers) *Server {
+	return &Server{create: create, get: get, finish: finish, points: points, watchers: watchers}
 }
 
 func (s *Server) CreateTrip(ctx context.Context, req *tripv1.CreateTripRequest) (*tripv1.Trip, error) {

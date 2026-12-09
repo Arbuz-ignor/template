@@ -65,6 +65,7 @@ func run() error {
 
 func shutdown(ctx context.Context, app *container.App) error {
 	app.Health.Shutdown()
+	app.Watchers.Close()
 	grpcStopped := make(chan struct{})
 	go func() { app.GRPC.GracefulStop(); close(grpcStopped) }()
 	errHTTP := app.Server.Shutdown(ctx)
