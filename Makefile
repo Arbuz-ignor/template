@@ -1,10 +1,11 @@
 SHELL := /bin/bash
+PROTOC_INCLUDE ?= /usr/include
 LINT_VERSION := v2.15.0
 LINT := $(CURDIR)/.tools/bin/golangci-lint
 
 .PHONY: generate check-env migrate migrate-down run test test-integration test-db lint format tools
 
-generate:
+generate: generate-proto
 	go tool oapi-codegen -generate types,chi-server -include-operation-ids createTrip,getTrip,finishTrip,createTripPosition,listTripPositions,health,ready -package api -o internal/generated/api.gen.go contracts/openapi/trip-service.openapi.yaml
 	go generate ./internal/...
 	@find internal \( -name 'mocks_test.go' -o -name 'api.gen.go' \) -exec sh -ec 'for file do awk "/^[[:space:]]*\\/\\// && !/^\\/\\/ Code generated/ { next } { print }" "$$file" > "$$file.tmp"; mv "$$file.tmp" "$$file"; done' sh {} +
@@ -42,3 +43,14 @@ lint: $(LINT)
 
 format: $(LINT)
 	$(LINT) fmt
+
+.PHONY: generate-proto
+generate-proto:
+	protoc -I contracts/proto -I "$(PROTOC_INCLUDE)" \
+	  --plugin=protoc-gen-go="$(CURDIR)/tools/protoc-gen-go" \
+	  --plugin=protoc-gen-go-grpc="$(CURDIR)/tools/protoc-gen-go-grpc" \
+	  --go_out=internal/generated --go_opt=paths=source_relative \
+	  --go_opt=Mpush/v1/push.proto=github.com/Arbuz-ignor/template/internal/generated/push/v1 \
+	  --go-grpc_out=internal/generated --go-grpc_opt=paths=source_relative \
+	  --go-grpc_opt=Mpush/v1/push.proto=github.com/Arbuz-ignor/template/internal/generated/push/v1 \
+	  contracts/proto/trip/v1/trip_service.proto contracts/proto/push/v1/push.proto
