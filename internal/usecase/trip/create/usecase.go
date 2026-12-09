@@ -23,6 +23,18 @@ func New(repo tripRepository, tx txManager, logger *slog.Logger, events eventRec
 }
 
 func (u *Usecase) Execute(ctx context.Context, input trip.Trip) (trip.Trip, error) {
+	value, err := prepare(input)
+	if err != nil {
+		return trip.Trip{}, err
+	}
+	if err := u.tx.Do(ctx, func(ctx context.Context) error { return u.save(ctx, value) }); err != nil {
+		return trip.Trip{}, fmt.Errorf("create trip: %w", err)
+	}
+	u.created(ctx, value)
+	return value, nil
+}
+
+func prepare(input trip.Trip) (trip.Trip, error) {
 	if err := input.Validate(); err != nil {
 		return trip.Trip{}, err
 	}
@@ -33,16 +45,17 @@ func (u *Usecase) Execute(ctx context.Context, input trip.Trip) (trip.Trip, erro
 	input.ID = id
 	input.Status = trip.Active
 	input.StartedAt = time.Now().UTC().Truncate(time.Microsecond)
-	err = u.tx.Do(ctx, func(ctx context.Context) error {
-		if err := u.repo.Create(ctx, input); err != nil {
-			return err
-		}
-		return u.repo.AddStatus(ctx, input.ID, nil, trip.Active, "trip created")
-	})
-	if err != nil {
-		return trip.Trip{}, fmt.Errorf("create trip: %w", err)
-	}
-	u.events.Created(ctx)
-	u.logger.InfoContext(ctx, "trip created", "trip_id", input.ID.String())
 	return input, nil
+}
+
+func (u *Usecase) save(ctx context.Context, value trip.Trip) error {
+	if err := u.repo.Create(ctx, value); err != nil {
+		return err
+	}
+	return u.repo.AddStatus(ctx, value.ID, nil, trip.Active, "trip created")
+}
+
+func (u *Usecase) created(ctx context.Context, value trip.Trip) {
+	u.events.Created(ctx)
+	u.logger.InfoContext(ctx, "trip created", "trip_id", value.ID.String())
 }
