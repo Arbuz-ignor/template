@@ -21,12 +21,17 @@ type transactionManager interface {
 }
 
 type Usecase struct {
-	repo repository
-	tx   transactionManager
+	repo    repository
+	tx      transactionManager
+	onSaved func(context.Context, trip.Position)
 }
 
 func New(repo repository, tx transactionManager) *Usecase {
 	return &Usecase{repo: repo, tx: tx}
+}
+
+func (u *Usecase) OnSaved(observer func(context.Context, trip.Position)) {
+	u.onSaved = observer
 }
 
 func (u *Usecase) Save(ctx context.Context, point trip.Position) (trip.Position, error) {
@@ -45,6 +50,9 @@ func (u *Usecase) Save(ctx context.Context, point trip.Position) (trip.Position,
 	})
 	if err != nil {
 		return trip.Position{}, err
+	}
+	if u.onSaved != nil {
+		u.onSaved(ctx, saved)
 	}
 	return saved, nil
 }

@@ -56,6 +56,9 @@ func load(getenv func(string) string) (Config, error) {
 	if c.HTTPAddr, err = required(getenv, "HTTP_ADDR"); err != nil {
 		return c, err
 	}
+	if c.GRPCAddr, err = required(getenv, "GRPC_ADDR"); err != nil {
+		return c, err
+	}
 	for _, field := range []struct {
 		name string
 		out  *time.Duration

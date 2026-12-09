@@ -7,7 +7,7 @@ import (
 
 func validEnvironment() map[string]string {
 	return map[string]string{
-		"HTTP_ADDR": ":8080", "HTTP_READ_TIMEOUT": "10s",
+		"HTTP_ADDR": ":8080", "GRPC_ADDR": ":9091", "HTTP_READ_TIMEOUT": "10s",
 		"HTTP_READ_HEADER_TIMEOUT": "5s", "HTTP_WRITE_TIMEOUT": "15s",
 		"HTTP_IDLE_TIMEOUT": "60s", "LOG_LEVEL": "info",
 		"PUSH_HTTP_URL":    "http://localhost:8090",

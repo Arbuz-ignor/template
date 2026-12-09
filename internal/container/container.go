@@ -7,9 +7,16 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"go.opentelemetry.io/otel/metric"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/health"
+	healthv1 "google.golang.org/grpc/health/grpc_health_v1"
+	"google.golang.org/grpc/reflection"
 
 	"github.com/Arbuz-ignor/template/internal/config"
+	"github.com/Arbuz-ignor/template/internal/domain/trip"
 	"github.com/Arbuz-ignor/template/internal/gateway/push"
+	tripv1 "github.com/Arbuz-ignor/template/internal/generated/trip/v1"
+	tripgrpc "github.com/Arbuz-ignor/template/internal/grpc/trip"
 	httpserver "github.com/Arbuz-ignor/template/internal/http"
 	"github.com/Arbuz-ignor/template/internal/http/middleware"
 	createhandler "github.com/Arbuz-ignor/template/internal/http/trip/create"
@@ -17,6 +24,7 @@ import (
 	gethandler "github.com/Arbuz-ignor/template/internal/http/trip/get"
 	positionshandler "github.com/Arbuz-ignor/template/internal/http/trip/positions"
 	"github.com/Arbuz-ignor/template/internal/infra/postgres"
+	"github.com/Arbuz-ignor/template/internal/infra/rpctrace"
 	"github.com/Arbuz-ignor/template/internal/infra/telemetry"
 	triprepo "github.com/Arbuz-ignor/template/internal/repository/trip"
 	"github.com/Arbuz-ignor/template/internal/usecase/trip/create"
@@ -28,6 +36,8 @@ import (
 
 type App struct {
 	Server    *http.Server
+	GRPC      *grpc.Server
+	Health    *health.Server
 	Pool      *pgxpool.Pool
 	Logger    *slog.Logger
 	Telemetry *telemetry.Telemetry
@@ -95,7 +105,23 @@ func New(ctx context.Context, cfg config.Config) (*App, error) {
 		pool.Close()
 		return nil, err
 	}
-	positionHandler := positionshandler.New(positions.New(repo, tx), poller.PositionSaved)
+	points := positions.New(repo, tx)
+	points.OnSaved(func(ctx context.Context, point trip.Position) {
+		poller.PositionSaved(ctx, point.TripID)
+	})
+	positionHandler := positionshandler.New(points)
+	rpc, err := rpctrace.NewServer(signals.Traces.Tracer("trip-service/grpc"), signals.Meters.Meter("trip-service/grpc"), logger)
+	if err != nil {
+		pool.Close()
+		_ = signals.Shutdown(ctx)
+		return nil, err
+	}
+	grpcServer := grpc.NewServer(grpc.UnaryInterceptor(rpc.Unary), grpc.StreamInterceptor(rpc.Stream))
+	tripv1.RegisterTripServiceServer(grpcServer, tripgrpc.New(createTrip, getTrip, finishTrip, points))
+	healthServer := health.NewServer()
+	healthServer.SetServingStatus(tripv1.TripService_ServiceDesc.ServiceName, healthv1.HealthCheckResponse_SERVING)
+	healthv1.RegisterHealthServer(grpcServer, healthServer)
+	reflection.Register(grpcServer)
 	handlers := httpserver.Handlers{
 		Create:        createhandler.New(createTrip).Handle,
 		Get:           gethandler.New(getTrip).Handle,
@@ -118,5 +144,5 @@ func New(ctx context.Context, cfg config.Config) (*App, error) {
 		WriteTimeout:      cfg.HTTPWriteTimeout,
 		IdleTimeout:       cfg.HTTPIdleTimeout,
 	}
-	return &App{Server: server, Pool: pool, Logger: logger, Telemetry: signals, Poller: poller, Push: pushClient}, nil
+	return &App{Server: server, GRPC: grpcServer, Health: healthServer, Pool: pool, Logger: logger, Telemetry: signals, Poller: poller, Push: pushClient}, nil
 }

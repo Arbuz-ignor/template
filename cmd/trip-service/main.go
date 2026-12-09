@@ -3,11 +3,15 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
+
+	"google.golang.org/grpc"
 
 	"github.com/Arbuz-ignor/template/internal/config"
 	"github.com/Arbuz-ignor/template/internal/container"
@@ -27,22 +31,28 @@ func run() error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", cfg.GRPCAddr)
+	if err != nil {
+		return fmt.Errorf("listen gRPC: %w", err)
+	}
+	defer func() { _ = listener.Close() }()
 	app, err := container.New(ctx, cfg)
 	if err != nil {
 		return err
 	}
 	app.Poller.Start(context.WithoutCancel(ctx))
 	server, logger := app.Server, app.Logger
-	serveErr := make(chan error, 1)
+	serveErr := make(chan error, 2)
 	go func() { serveErr <- server.ListenAndServe() }()
-	logger.Info("HTTP server starting", "address", cfg.HTTPAddr)
+	go func() { serveErr <- app.GRPC.Serve(listener) }()
+	logger.Info("servers starting", "http", cfg.HTTPAddr, "grpc", cfg.GRPCAddr)
 
 	var errServing error
 	select {
 	case <-ctx.Done():
 		logger.Info("shutdown requested")
 	case err := <-serveErr:
-		if !errors.Is(err, http.ErrServerClosed) {
+		if !errors.Is(err, http.ErrServerClosed) && !errors.Is(err, grpc.ErrServerStopped) {
 			errServing = err
 		}
 	}
@@ -53,9 +63,18 @@ func run() error {
 }
 
 func shutdown(ctx context.Context, app *container.App) error {
+	app.Health.Shutdown()
+	grpcStopped := make(chan struct{})
+	go func() { app.GRPC.GracefulStop(); close(grpcStopped) }()
 	errHTTP := app.Server.Shutdown(ctx)
 	if errHTTP != nil {
 		errHTTP = errors.Join(errHTTP, app.Server.Close())
+	}
+	select {
+	case <-grpcStopped:
+	case <-ctx.Done():
+		app.GRPC.Stop()
+		<-grpcStopped
 	}
 	errPoller := app.Poller.Stop(ctx)
 	app.Push.Close()
