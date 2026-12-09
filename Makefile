@@ -27,10 +27,14 @@ test:
 	go test -race -count=2 -coverprofile=coverage.out -coverpkg=./internal/domain/...,./internal/usecase/... ./...
 	go tool cover -func=coverage.out
 
-test-integration:
+test-integration: test-db test-broker
+
+test-db:
 	@set -eu; set -a; if [ -f .env ]; then . .env; fi; set +a; : "$${DATABASE_URL:?Run tripgoctl environment start and make migrate first.}"; go test -race -count=2 -tags=integration ./internal/repository/...
 
-test-db: test-integration
+.PHONY: test-broker
+test-broker:
+	@set -eu; set -a; if [ -f .env ]; then . .env; fi; set +a; : "$${DATABASE_URL:?Run make migrate first.}" "$${BROKER_BROKERS:?Run tripgoctl environment start first.}"; go test -race -count=2 -tags=integration ./internal/infra/kafka
 
 tools: $(LINT)
 

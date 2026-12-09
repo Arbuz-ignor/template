@@ -1,10 +1,10 @@
 # Trip Service
 
-HTTP-сервис поездок и маршрутов. Принимает координаты и запрашивает их через Push Service, когда поездка долго не обновлялась.
+HTTP- и gRPC-сервис поездок и маршрутов. Принимает координаты и запрашивает их через Push Service, когда поездка долго не обновлялась.
 
 ## Запуск
 
-Требуются Go 1.26+, GNU Make, компилятор C для тестов с `-race`, Docker и `tripgoctl`. Команды выполняются в Linux или Ubuntu WSL2.
+Требуются Go 1.26+, GNU Make, компилятор C для тестов с `-race`, Docker и `tripgoctl`. Для генерации нужен `protoc` с файлами стандартных типов Protobuf, например пакеты `protobuf-compiler` и `libprotobuf-dev` в Ubuntu. Для ручной проверки gRPC нужен `grpcurl`. Команды выполняются в Linux или Ubuntu WSL2.
 
 Из корня проекта:
 
@@ -21,7 +21,7 @@ make migrate
 make run
 ```
 
-`environment.toml` включает PostgreSQL, observability и заглушку Push Service. `make run` загружает настройки из `.env.example`, затем из `.env`. Адреса БД, коллектора и Push Service поступают из окружения. `.env` и `.tripgo/` не коммитятся.
+`environment.toml` включает PostgreSQL, observability, заглушку Push Service и Redpanda. `make run` загружает настройки из `.env.example`, затем из `.env`. Адреса БД, коллектора, Push Service и брокера поступают из окружения. `.env` и `.tripgo/` не коммитятся.
 
 ## API
 
@@ -62,9 +62,9 @@ make test-integration
 make lint
 ```
 
-`make test` запускает unit-тесты с `-race -count=2` и печатает покрытие домена и usecase. `make test-integration` проверяет репозиторий и транзакции на PostgreSQL из `.env`; нужны работающий `connect` и применённые миграции.
+`make test` запускает unit-тесты с `-race -count=2` и печатает покрытие домена и usecase. `make test-integration` проверяет PostgreSQL и реальный брокер из `.env`. Нужны поднятое окружение и `make migrate`. По отдельности можно запустить `make test-db` или `make test-broker`.
 
-`make lint` при первом запуске устанавливает golangci-lint в `.tools/bin`. `make format` исправляет форматирование. `make generate` обновляет OpenAPI-код и gomock; сгенерированные файлы коммитятся.
+`make lint` при первом запуске устанавливает golangci-lint в `.tools/bin`. `make format` исправляет форматирование. `make generate` обновляет OpenAPI-код, protobuf и gomock; сгенерированные файлы коммитятся.
 
 ## Архитектура
 
@@ -73,17 +73,20 @@ make lint
 | `internal/domain/trip` | Модель, валидация, переходы статусов и доменные ошибки |
 | `internal/usecase/trip/{create,get,finish,positions}` | Бизнес-сценарии |
 | `internal/http` | Обработчики, middleware и единый маппинг ошибок в `Problem` |
+| `internal/grpc/trip` | Обработчики gRPC, конвертация protobuf и подписки на маршрут |
+| `internal/consumer/tripcommands` | Разбор команд и отправка в DLQ |
+| `internal/infra/kafka` | Публикация, чтение, ручной коммит и лаг группы |
 | `internal/repository/trip` | SQL-запросы через squirrel и pgx |
 | `internal/infra` | Пул PostgreSQL, менеджер транзакций, телеметрия и логгер |
 | `internal/worker/positions` | Сканер, очередь и пул воркеров |
-| `internal/gateway/push` | HTTP-клиент для Push Service |
+| `internal/gateway/push` | gRPC-клиент для Push Service |
 | `internal/container` | Создание и связывание зависимостей |
 
 HTTP-обработчики вызывают usecase. Usecase используют домен и интерфейсы зависимостей, не импортируя HTTP или драйвер БД. Репозиторий реализует эти интерфейсы. Домен не зависит от транспорта и инфраструктуры.
 
 Узкие неэкспортируемые интерфейсы объявлены на стороне потребителя. Например, сценарий определяет нужные методы репозитория, обработчик определяет методы usecase. Зависимости передаются через конструкторы. `main` читает конфигурацию, вызывает контейнер и управляет запуском и завершением сервера.
 
-Между слоями передаются типы из `internal/domain/trip`. Сгенерированные API-типы используются на границе HTTP. Создание и завершение выполняются в транзакции вместе с записью истории; завершение блокирует поездку через `SELECT FOR UPDATE`.
+Между слоями передаются типы из `internal/domain/trip`. Сгенерированные API-типы используются на границах HTTP и gRPC. Создание и завершение выполняются в транзакции вместе с записью истории; завершение блокирует поездку через `SELECT FOR UPDATE`.
 
 ## Телеметрия
 
@@ -107,11 +110,56 @@ Middleware выполняются в порядке `Recover → Tracing → Log
 | `POSITION_STALE_AFTER` | `60s` | Сколько ждать координату перед опросом |
 | `POSITION_WORKERS` | `4` | Число воркеров |
 | `POSITION_QUEUE_SIZE` | `100` | Ёмкость очереди |
-| `PUSH_HTTP_URL` | Из `.env` | Базовый URL Push Service |
+| `PUSH_GRPC_ADDR` | Из `.env` | Адрес gRPC-сервера Push Service |
 | `PUSH_REQUEST_TIMEOUT` | `1s` | Таймаут отправки команды |
 
-При `SIGTERM` HTTP-сервер перестаёт принимать новые запросы и ждёт текущие. Потом останавливается сканер, воркеры дорабатывают очередь, закрываются HTTP-клиент, телеметрия и пул БД. На все этапы действует один `SHUTDOWN_TIMEOUT`.
+При `SIGTERM` HTTP-сервер перестаёт принимать новые запросы и ждёт текущие. Потом останавливается сканер, воркеры дорабатывают очередь, закрываются Push-клиент, телеметрия и пул БД. На все этапы действует один `SHUTDOWN_TIMEOUT`.
 
 Для ручной проверки можно временно снизить `POSITION_STALE_AFTER` и `POSITION_CHECK_INTERVAL` в локальном `.env`. Создайте поездку и посмотрите `tripgoctl environment logs push-service`. Для поездки без свежих координат появится команда `REQUEST_POSITION`. Пока координаты приходят регулярно, поездка не попадает в выборку.
 
 Под нагрузкой смотрите `tripgo.position_requests.queue.size`, `tripgo.position_requests.workers.active` и `tripgo.stale_checks` с `result=dropped`. При маленькой очереди размер упирается в лимит, а `dropped` растёт. В трейсе работа воркера связана со сканированием через span link. Вызов Push Service записывается отдельным спаном внутри работы воркера.
+
+## gRPC и Kafka
+
+HTTP и gRPC вызывают одни usecase. gRPC слушает `GRPC_ADDR` (по умолчанию `:9091`). Включены health check и reflection.
+
+| Метод | Действие |
+|---|---|
+| `CreateTrip` | Создать поездку |
+| `GetTrip` | Получить поездку |
+| `FinishTrip` | Завершить поездку |
+| `AddPosition` | Сохранить точку маршрута |
+| `ListPositions` | Получить маршрут. `from` и `to` включительно, `limit=0` возвращает все точки |
+| `WatchTripPositions` | Получать новые точки до завершения поездки или закрытия соединения |
+
+| Ошибка | HTTP | gRPC |
+|---|---|---|
+| Валидация | 400 | `INVALID_ARGUMENT` |
+| Поездка не найдена | 404 | `NOT_FOUND` |
+| Поездка завершена | 409 | `FAILED_PRECONDITION` |
+| Водитель занят | 409 | `ALREADY_EXISTS` |
+| Внутренняя ошибка | 500 | `INTERNAL` |
+
+```bash
+grpcurl -plaintext localhost:9091 list
+grpcurl -plaintext -d "{\"trip_id\":\"$TRIP_ID\"}" localhost:9091 tripgo.trip.v1.TripService/GetTrip
+grpcurl -plaintext -d "{\"trip_id\":\"$TRIP_ID\"}" localhost:9091 tripgo.trip.v1.TripService/WatchTripPositions
+```
+
+Сохрани точку из второго терминала через HTTP или gRPC, чтобы увидеть её в потоке. У каждого подписчика буфер на 16 точек. При переполнении поток завершается с `RESOURCE_EXHAUSTED`. При завершении поездки все её подписки закрываются.
+
+| Топик | Ключ | Содержимое и заголовки |
+|---|---|---|
+| `trip.events.v1` | `trip_id` | JSON-событие о завершении. Заголовки `event_type=trip.completed`, `event_id`, `content-type=application/json` |
+| `trip.commands.v1` | `driver_id` | JSON-команда создания из [контракта](contracts/events/README.md), `content-type=application/json` |
+| `trip.commands.v1.dlq` | Исходный ключ | Исходное сообщение и заголовки `dlq.reason`, `dlq.error`, `dlq.original_topic`, `dlq.original_partition`, `dlq.original_offset`, `dlq.occurred_at` |
+
+В Console отправь валидную команду и повтори её с тем же `command_id`. В БД должна остаться одна поездка. Затем отправь битый JSON и после него валидную команду с новым ID. Первая запись появится в DLQ, следующая обработается. Адрес Console и команды `rpk` печатает `tripgoctl connect`.
+
+- Команда и поездка записываются в одной транзакции. Повторный `command_id` считается `duplicate`.
+- Партиции одной порции обрабатываются параллельно, внутри каждой партиции сохраняется порядок. Оффсет коммитится после изменения БД, после распознавания дубля или после подтверждённой записи в DLQ. Если DLQ временно недоступен, оффсет проблемного сообщения остаётся неподтверждённым. После восстановления брокера consumer продолжает чтение.
+- Событие завершения публикуется после коммита БД. Если брокер недоступен или процесс упал между коммитом БД и публикацией, событие может потеряться. Поездка остаётся завершённой, ошибка видна в логе и `tripgo.events.published{result="error"}`.
+- gRPC переносит W3C TraceContext через метаданные, Kafka через заголовки. Интеграционный тест проверяет цепочку `publish → consume → INSERT` в одном трейсе.
+- При остановке HTTP и gRPC завершают запросы, подписки закрываются, consumer заканчивает текущие команды, воркеры дочитывают очередь. Бюджет остановки задаёт `SHUTDOWN_TIMEOUT`.
+
+`BROKER_BROKERS` и `PUSH_GRPC_ADDR` приходят из окружения. Имена топиков и группы `CONSUMER_GROUP` задаются в `.env.example`. `BROKER_TIMEOUT` ограничивает операции с брокером, `PUSH_REQUEST_TIMEOUT` ограничивает вызов заглушки Push Service. Метрики ЛР4: `rpc.server.duration`, `rpc.client.duration`, `messaging.publish.duration`, `tripgo.events.published`, `tripgo.commands.consumed`, `tripgo.consumer.lag`.
