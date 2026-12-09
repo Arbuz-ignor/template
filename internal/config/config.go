@@ -18,7 +18,18 @@ type PositionPolling struct {
 	QueueSize      int
 }
 
+type Broker struct {
+	Addresses     []string
+	Timeout       time.Duration
+	EventsTopic   string
+	CommandsTopic string
+	DLQTopic      string
+	Group         string
+}
+
 type Config struct {
+	GRPCAddr              string
+	Broker                Broker
 	HTTPAddr              string
 	HTTPReadTimeout       time.Duration
 	HTTPReadHeaderTimeout time.Duration
