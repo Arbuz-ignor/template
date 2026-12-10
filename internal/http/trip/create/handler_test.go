@@ -22,7 +22,7 @@ func TestHandle(t *testing.T) {
 		name   string
 		err    error
 		status int
-	}{{"success", nil, 201}, {"busy", trip.ErrDriverBusy, 409}, {"failure", errors.New("secret sql password"), 500}} {
+	}{{"success", nil, 201}, {"busy", trip.ErrDriverBusy, 409}, {"validation", &trip.ValidationError{Field: "price", Reason: "must be nonnegative"}, 400}, {"failure", errors.New("secret sql password"), 500}} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctrl := gomock.NewController(t)
 			u := NewMockusecase(ctrl)
@@ -43,7 +43,7 @@ func TestHandle(t *testing.T) {
 }
 
 func TestInvalidBody(t *testing.T) {
-	for _, body := range []string{"{", "null", validTrip + "{}", strings.Replace(validTrip, `"price":1450`, `"price":null`, 1), strings.Replace(validTrip, `"price":1450`, `"price":-1`, 1), strings.Replace(validTrip, `"price":1450`, `"extra":true`, 1), strings.Replace(validTrip, `"latitude":59.9398`, `"latitude":91`, 1), strings.Replace(validTrip, `"latitude":59.9398,`, "", 1), strings.Replace(validTrip, `"latitude":59.9398`, `"latitude":null`, 1), strings.Replace(validTrip, `8860b315-ec86-42eb-a17c-7c163d721ff5`, "invalid", 1)} {
+	for _, body := range []string{"{", "null", validTrip + "{}", strings.Replace(validTrip, `"price":1450`, `"price":null`, 1), strings.Replace(validTrip, `"price":1450`, `"extra":true`, 1), strings.Replace(validTrip, `"latitude":59.9398,`, "", 1), strings.Replace(validTrip, `"latitude":59.9398`, `"latitude":null`, 1), strings.Replace(validTrip, `8860b315-ec86-42eb-a17c-7c163d721ff5`, "invalid", 1)} {
 		ctrl := gomock.NewController(t)
 		r := httptest.NewRequest(http.MethodPost, "/api/v1/trips", strings.NewReader(body))
 		r.Header.Set("Content-Type", "application/json")

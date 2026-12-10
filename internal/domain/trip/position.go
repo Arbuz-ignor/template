@@ -29,6 +29,19 @@ func (p Position) Validate(now time.Time) error {
 	return nil
 }
 
+type PositionFilter struct {
+	From  time.Time
+	To    time.Time
+	Limit int32
+}
+
+func (f PositionFilter) Validate() error {
+	if f.Limit < 0 || (!f.From.IsZero() && !f.To.IsZero() && f.From.After(f.To)) {
+		return &ValidationError{Field: "positions", Reason: "invalid range or limit"}
+	}
+	return nil
+}
+
 type PositionRequest struct {
 	TripID   uuid.UUID
 	DriverID uuid.UUID
