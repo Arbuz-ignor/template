@@ -15,11 +15,12 @@ import (
 
 	"github.com/Arbuz-ignor/template/internal/config"
 	"github.com/Arbuz-ignor/template/internal/container"
+	"github.com/Arbuz-ignor/template/internal/infra/telemetry"
 )
 
 func main() {
 	if err := run(); err != nil {
-		slog.Error("trip service stopped", "error", err)
+		telemetry.NewServiceLogger(slog.LevelInfo).Error("trip service stopped", "error", err)
 		os.Exit(1)
 	}
 }
@@ -41,7 +42,7 @@ func run() error {
 		return err
 	}
 	app.Poller.Start(context.WithoutCancel(ctx))
-	app.Consumer.Start(context.WithoutCancel(ctx))
+	app.Consumer.Start(ctx)
 	server, logger := app.Server, app.Logger
 	serveErr := make(chan error, 2)
 	go func() { serveErr <- server.ListenAndServe() }()
@@ -64,34 +65,42 @@ func run() error {
 }
 
 func shutdown(ctx context.Context, app *container.App) error {
-	app.Health.Shutdown()
-	app.Watchers.Close()
-	grpcStopped := make(chan struct{})
-	go func() { app.GRPC.GracefulStop(); close(grpcStopped) }()
-	errHTTP := app.Server.Shutdown(ctx)
-	if errHTTP != nil {
-		errHTTP = errors.Join(errHTTP, app.Server.Close())
-	}
-	select {
-	case <-grpcStopped:
-	case <-ctx.Done():
-		app.GRPC.Stop()
+	app.Consumer.StopReading()
+	return withinShutdownBudget(ctx, func() error {
+		app.Health.Shutdown()
+		app.Watchers.Close()
+		grpcStopped := make(chan struct{})
+		go func() { app.GRPC.GracefulStop(); close(grpcStopped) }()
+
+		consumerStopped := make(chan error, 1)
+		pollerStopped := make(chan error, 1)
+		go func() { consumerStopped <- app.Consumer.Stop(ctx) }()
+		go func() { pollerStopped <- app.Poller.Stop(ctx) }()
+
+		errHTTP := app.Server.Shutdown(ctx)
 		<-grpcStopped
-	}
-	errConsumer := app.Consumer.Stop(ctx)
-	errPoller := app.Poller.Stop(ctx)
-	errPush := app.Push.Close()
-	app.Publisher.Close()
-	errTelemetry := app.Telemetry.Shutdown(ctx)
-	poolClosed := make(chan struct{})
-	go func() {
+		errBackground := errors.Join(<-consumerStopped, <-pollerStopped)
+		errPush := app.Push.Close()
+		errPublish := app.Publisher.Flush(ctx)
+		app.Publisher.Close()
+		errTelemetry := app.Telemetry.Shutdown(ctx)
 		app.Pool.Close()
-		close(poolClosed)
-	}()
+		return errors.Join(errHTTP, errBackground, errPush, errPublish, errTelemetry)
+	}, func() { _ = app.Server.Close() }, app.GRPC.Stop)
+}
+
+func withinShutdownBudget(ctx context.Context, drain func() error, force ...func()) error {
+	done := make(chan error, 1)
+	go func() { done <- drain() }()
 	select {
-	case <-poolClosed:
-		return errors.Join(errHTTP, errConsumer, errPoller, errPush, errTelemetry)
+	case err := <-done:
+		if ctx.Err() == nil {
+			return err
+		}
 	case <-ctx.Done():
-		return errors.Join(errHTTP, errConsumer, errPoller, errPush, errTelemetry, ctx.Err())
 	}
+	for _, stop := range force {
+		go stop()
+	}
+	return ctx.Err()
 }

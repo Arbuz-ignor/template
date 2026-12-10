@@ -1,9 +1,10 @@
 SHELL := /bin/bash
 PROTOC_INCLUDE ?= /usr/include
+RPK ?= rpk
 LINT_VERSION := v2.15.0
 LINT := $(CURDIR)/.tools/bin/golangci-lint
 
-.PHONY: generate check-env migrate migrate-down run test test-integration test-db lint format tools
+.PHONY: generate check-env configure-dlq migrate migrate-down run test test-integration test-db lint format tools
 
 generate: generate-proto
 	go tool oapi-codegen -generate types,chi-server -include-operation-ids createTrip,getTrip,finishTrip,createTripPosition,listTripPositions,health,ready -package api -o internal/generated/api.gen.go contracts/openapi/trip-service.openapi.yaml
@@ -13,6 +14,9 @@ generate: generate-proto
 
 check-env:
 	@test -f .env || { echo 'Run tripgoctl environment start first.' >&2; exit 1; }
+
+configure-dlq: check-env
+	@set -eu; set -a; . .env.example; . .env; set +a; : "$${BROKER_BROKERS:?Run tripgoctl connect first.}"; "$(RPK)" topic alter-config "$$TRIP_COMMANDS_DLQ_TOPIC" --set max.message.bytes=8388608 -X brokers="$$BROKER_BROKERS"
 
 migrate: check-env
 	@set -eu; set -a; . .env; set +a; go tool goose -dir migrations postgres "$$DATABASE_URL" up

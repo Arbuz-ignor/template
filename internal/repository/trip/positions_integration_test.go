@@ -131,3 +131,30 @@ func TestStaleTripsUseLatestPositionOrStartTime(t *testing.T) {
 		t.Fatalf("unexpected stale trips: %+v", stale)
 	}
 }
+
+func TestPositionRangeUsesInclusiveBoundsAndLimit(t *testing.T) {
+	s := newStore(t)
+	ctx := t.Context()
+	ride, err := s.create.Execute(ctx, s.input(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := positions.New(s.repo, s.tx)
+	first := time.Now().UTC().Truncate(time.Microsecond).Add(-time.Hour)
+	for step := range 3 {
+		_, err := u.Save(ctx, trip.Position{TripID: ride.ID, RecordedAt: first.Add(time.Duration(step) * time.Microsecond)})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	selected, err := u.ListFiltered(ctx, ride.ID, trip.PositionFilter{
+		From: first.Add(time.Nanosecond), To: first.Add(2 * time.Microsecond), Limit: 1,
+	})
+	if err != nil || len(selected) != 1 || !selected[0].RecordedAt.Equal(first.Add(time.Microsecond)) {
+		t.Fatalf("unexpected filtered route: %v, %v", selected, err)
+	}
+	selected, err = u.ListFiltered(ctx, ride.ID, trip.PositionFilter{To: first})
+	if err != nil || len(selected) != 1 || !selected[0].RecordedAt.Equal(first) {
+		t.Fatalf("route at inclusive upper edge: %v, %v", selected, err)
+	}
+}

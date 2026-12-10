@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"sync"
 	"time"
 
 	"github.com/twmb/franz-go/pkg/kadm"
@@ -52,8 +51,10 @@ func (c *Consumer) Start(ctx context.Context) {
 	}()
 }
 
+func (c *Consumer) StopReading() { c.stopRead() }
+
 func (c *Consumer) Stop(ctx context.Context) error {
-	c.stopRead()
+	c.StopReading()
 	select {
 	case <-c.done:
 		return nil
@@ -81,15 +82,21 @@ func (c *Consumer) run(read, work context.Context) {
 }
 
 func (c *Consumer) consume(read, work context.Context) error {
+	read, stop := context.WithCancel(read)
+	defer stop()
+	workers := newPartitionWorkers(c, read, work)
 	client, err := kgo.NewClient(
 		kgo.SeedBrokers(c.cfg.Addresses...), kgo.ConsumerGroup(c.cfg.Group),
 		kgo.ConsumeTopics(c.cfg.CommandsTopic), kgo.DisableAutoCommit(),
-		kgo.BlockRebalanceOnPoll(), kgo.RequestTimeoutOverhead(c.cfg.Timeout),
+		kgo.DialTimeout(c.cfg.Timeout), kgo.RequestTimeoutOverhead(min(max(c.cfg.Timeout, 100*time.Millisecond), 15*time.Minute)),
+		kgo.BlockRebalanceOnPoll(), kgo.OnPartitionsRevoked(workers.revoke), kgo.OnPartitionsLost(workers.revoke),
 	)
 	if err != nil {
 		return err
 	}
 	defer func() {
+		stop()
+		workers.group.Wait()
 		leave, cancel := context.WithTimeout(work, c.cfg.Timeout)
 		defer cancel()
 		_ = client.LeaveGroupContext(leave)
@@ -98,82 +105,48 @@ func (c *Consumer) consume(read, work context.Context) error {
 	admin := kadm.NewClient(client)
 	var nextLag time.Time
 	for read.Err() == nil {
+		available := workers.available()
+		if available == 0 {
+			select {
+			case <-workers.changed:
+			case <-read.Done():
+			}
+			continue
+		}
 		if time.Now().After(nextLag) {
 			c.recordLag(read, admin)
 			nextLag = time.Now().Add(5 * time.Second)
 		}
-		poll, cancel := context.WithTimeout(read, time.Second)
-		batch := client.PollRecords(poll, pollBatch)
+		poll, cancel := context.WithTimeout(read, 200*time.Millisecond)
+		batch := client.PollRecords(poll, available)
 		cancel()
-		err := c.handleBatch(read, work, client, batch)
+		batch.EachPartition(func(part kgo.FetchTopicPartition) {
+			if len(part.Records) != 0 && read.Err() == nil {
+				workers.start(client, part)
+			}
+		})
 		client.AllowRebalance()
-		if err != nil {
+		if err := c.fetchError(read, batch); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (c *Consumer) handleBatch(read, work context.Context, client *kgo.Client, batch kgo.Fetches) error {
-	parts := make([]kgo.FetchTopicPartition, 0, pollBatch)
+func (c *Consumer) fetchError(read context.Context, batch kgo.Fetches) error {
 	var fetchErr error
-	batch.EachPartition(func(part kgo.FetchTopicPartition) {
+	batch.EachError(func(topic string, partition int32, err error) {
 		var sessionErr *kgo.ErrGroupSession
 		var dataLoss *kgo.ErrDataLoss
 		switch {
-		case part.Err == nil, errors.Is(part.Err, context.Canceled), errors.Is(part.Err, context.DeadlineExceeded):
-		case errors.As(part.Err, &sessionErr), errors.As(part.Err, &dataLoss):
-			c.logger.WarnContext(read, "Kafka consumer recovering", "error", part.Err)
+		case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		case errors.As(err, &sessionErr), errors.As(err, &dataLoss):
+			c.logger.WarnContext(read, "Kafka consumer recovering", "error", err, "topic", topic, "partition", partition)
 		default:
-			fetchErr = errors.Join(fetchErr, part.Err)
-		}
-		if len(part.Records) > 0 {
-			parts = append(parts, part)
+			fetchErr = errors.Join(fetchErr, fmt.Errorf("fetch %s/%d: %w", topic, partition, err))
 		}
 	})
-	offsets, processErr := c.processBatch(read, work, parts)
-	if len(offsets) == 0 {
-		return errors.Join(processErr, fetchErr)
-	}
-	commit, cancel := context.WithTimeout(work, c.cfg.Timeout)
-	defer cancel()
-	if err := client.CommitRecords(commit, offsets...); err != nil {
-		return errors.Join(processErr, fetchErr, fmt.Errorf("commit command offsets: %w", err))
-	}
-	return errors.Join(processErr, fetchErr)
-}
-
-func (c *Consumer) processBatch(read, work context.Context, parts []kgo.FetchTopicPartition) ([]*kgo.Record, error) {
-	type result struct {
-		last *kgo.Record
-		err  error
-	}
-	results := make([]result, len(parts))
-	var group sync.WaitGroup
-	for index, part := range parts {
-		group.Go(func() {
-			for _, record := range part.Records {
-				if read.Err() != nil || work.Err() != nil {
-					return
-				}
-				if err := c.process(work, record); err != nil {
-					results[index].err = err
-					return
-				}
-				results[index].last = record
-			}
-		})
-	}
-	group.Wait()
-	offsets := make([]*kgo.Record, 0, len(results))
-	var processErr error
-	for _, result := range results {
-		if result.last != nil {
-			offsets = append(offsets, result.last)
-		}
-		processErr = errors.Join(processErr, result.err)
-	}
-	return offsets, processErr
+	return fetchErr
 }
 
 func (c *Consumer) recordLag(ctx context.Context, admin *kadm.Client) {
@@ -189,14 +162,33 @@ func (c *Consumer) recordLag(ctx context.Context, admin *kadm.Client) {
 	}
 }
 
-func (c *Consumer) process(ctx context.Context, record *kgo.Record) error {
-	ctx = (propagation.TraceContext{}).Extract(ctx, recordHeaders{record: record})
+type pendingDLQ interface {
+	RetryDLQ(context.Context) error
+}
+
+func (c *Consumer) process(read, work context.Context, record *kgo.Record) error {
+	ctx := (propagation.TraceContext{}).Extract(work, recordHeaders{record: record})
 	ctx, span := c.tracer.Start(ctx, "consume", trace.WithSpanKind(trace.SpanKindConsumer), trace.WithAttributes(attribute.String("messaging.source.name", record.Topic)))
 	defer span.End()
-	if err := c.handle(ctx, record); err != nil {
+	err := c.handle(ctx, record)
+	var delivery pendingDLQ
+	if errors.As(err, &delivery) {
+		err = c.retryDLQ(read, ctx, record, delivery, err)
+	}
+	if err != nil {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, "consume failed")
-		return err
+	}
+	return err
+}
+
+func (c *Consumer) retryDLQ(read, work context.Context, record *kgo.Record, delivery pendingDLQ, err error) error {
+	for err != nil {
+		c.logger.WarnContext(work, "cannot send command to DLQ", "partition", record.Partition, "offset", record.Offset, "error", err)
+		if !waitForRetry(read, work) {
+			return err
+		}
+		err = delivery.RetryDLQ(work)
 	}
 	return nil
 }

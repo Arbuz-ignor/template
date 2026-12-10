@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"strconv"
 	"time"
 
 	"github.com/google/uuid"
@@ -23,7 +22,7 @@ type commandCreator interface {
 }
 
 type publisher interface {
-	Publish(context.Context, *kgo.Record) error
+	PublishDLQ(context.Context, *kgo.Record) error
 }
 
 type Handler struct {
@@ -67,7 +66,7 @@ func (c createCommand) input(key string) (trip.Trip, error) {
 		return trip.Trip{}, fmt.Errorf("missing required command fields")
 	}
 	if key != c.DriverID.String() {
-		return trip.Trip{}, fmt.Errorf("record key must match driver_id")
+		return trip.Trip{}, fmt.Errorf("record key must match the canonical driver_id")
 	}
 	input := trip.Trip{
 		UserID: c.UserID, DriverID: c.DriverID, Price: *c.Price,
@@ -79,17 +78,22 @@ func (c createCommand) input(key string) (trip.Trip, error) {
 
 func (h *Handler) Handle(ctx context.Context, record *kgo.Record) error {
 	result, reason, err := h.process(ctx, record)
-	if err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if err := h.sendDLQ(ctx, record, reason, err); err != nil {
-			return err
-		}
-		result = resultDLQ
+	if err == nil {
+		h.recordResult(ctx, result)
+		return nil
 	}
-	h.consumed.Add(ctx, 1, metric.WithAttributes(attribute.String("result", result)))
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	delivery := h.newDLQDelivery(record, reason, err)
+	if err := delivery.RetryDLQ(ctx); err != nil {
+		return delivery
+	}
 	return nil
+}
+
+func (h *Handler) recordResult(ctx context.Context, result string) {
+	h.consumed.Add(ctx, 1, metric.WithAttributes(attribute.String("result", result)))
 }
 
 func (h *Handler) process(ctx context.Context, record *kgo.Record) (result, reason string, err error) {
@@ -109,23 +113,4 @@ func (h *Handler) process(ctx context.Context, record *kgo.Record) (result, reas
 		return "duplicate", "", nil
 	}
 	return "ok", "", nil
-}
-
-func (h *Handler) sendDLQ(ctx context.Context, record *kgo.Record, reason string, cause error) error {
-	headers := make([]kgo.RecordHeader, 0, len(record.Headers)+6)
-	headers = append(headers, record.Headers...)
-	headers = append(headers,
-		kgo.RecordHeader{Key: "dlq.reason", Value: []byte(reason)},
-		kgo.RecordHeader{Key: "dlq.error", Value: []byte(cause.Error())},
-		kgo.RecordHeader{Key: "dlq.original_topic", Value: []byte(record.Topic)},
-		kgo.RecordHeader{Key: "dlq.original_partition", Value: strconv.AppendInt(nil, int64(record.Partition), 10)},
-		kgo.RecordHeader{Key: "dlq.original_offset", Value: strconv.AppendInt(nil, record.Offset, 10)},
-		kgo.RecordHeader{Key: "dlq.occurred_at", Value: time.Now().UTC().AppendFormat(nil, time.RFC3339Nano)},
-	)
-	failed := &kgo.Record{Topic: h.topic, Key: record.Key, Value: record.Value, Headers: headers}
-	if err := h.publish.Publish(ctx, failed); err != nil {
-		return fmt.Errorf("publish command to DLQ: %w", err)
-	}
-	h.logger.ErrorContext(ctx, "trip command sent to DLQ", "reason", reason, "partition", record.Partition, "offset", record.Offset)
-	return nil
 }

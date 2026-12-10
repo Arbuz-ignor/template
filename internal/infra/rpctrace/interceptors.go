@@ -2,6 +2,7 @@ package rpctrace
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"runtime/debug"
 	"time"
@@ -80,11 +81,16 @@ func (s *Server) start(ctx context.Context, method string) (context.Context, fun
 			*err = status.Error(grpcCodes.Internal, "internal error")
 			s.logger.ErrorContext(ctx, "gRPC handler panicked", "method", method, "panic_type", slog.AnyValue(problem).Kind().String(), "stack", string(debug.Stack()))
 		} else {
+			code := status.Code(*err)
 			level := slog.LevelInfo
-			if status.Code(*err) == grpcCodes.Internal {
+			if code == grpcCodes.Internal {
 				level = slog.LevelError
 			}
-			s.logger.Log(ctx, level, "gRPC request handled", "method", method, "code", status.Code(*err).String(), "duration_ms", time.Since(start).Milliseconds())
+			attrs := []slog.Attr{slog.String("method", method), slog.String("code", code.String()), slog.Int64("duration_ms", time.Since(start).Milliseconds())}
+			if cause := errors.Unwrap(*err); cause != nil {
+				attrs = append(attrs, slog.Any("error", cause))
+			}
+			s.logger.LogAttrs(ctx, level, "gRPC request handled", attrs...)
 		}
 		observe(ctx, s.duration, span, method, start, *err)
 	}

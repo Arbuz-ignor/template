@@ -18,6 +18,7 @@ import (
 	"github.com/Arbuz-ignor/template/internal/gateway/push"
 	tripv1 "github.com/Arbuz-ignor/template/internal/generated/trip/v1"
 	tripgrpc "github.com/Arbuz-ignor/template/internal/grpc/trip"
+	"github.com/Arbuz-ignor/template/internal/grpc/trip/watchpositions"
 	httpserver "github.com/Arbuz-ignor/template/internal/http"
 	"github.com/Arbuz-ignor/template/internal/http/middleware"
 	createhandler "github.com/Arbuz-ignor/template/internal/http/trip/create"
@@ -33,6 +34,7 @@ import (
 	"github.com/Arbuz-ignor/template/internal/usecase/trip/finish"
 	"github.com/Arbuz-ignor/template/internal/usecase/trip/get"
 	"github.com/Arbuz-ignor/template/internal/usecase/trip/positions"
+	"github.com/Arbuz-ignor/template/internal/usecase/trip/sequence"
 	polling "github.com/Arbuz-ignor/template/internal/worker/positions"
 )
 
@@ -47,7 +49,7 @@ type App struct {
 	Push      *push.Client
 	Publisher *kafka.Publisher
 	Consumer  *kafka.Consumer
-	Watchers  *tripgrpc.Watchers
+	Watchers  *watchpositions.Watchers
 }
 
 func New(ctx context.Context, cfg config.Config) (app *App, err error) {
@@ -119,8 +121,11 @@ func New(ctx context.Context, cfg config.Config) (app *App, err error) {
 		pool.Close()
 		return nil, err
 	}
-	watchers := tripgrpc.NewWatchers()
+	watchers := watchpositions.NewWatchers()
 	points := positions.New(repo, tx)
+	order := &sequence.Sequence{}
+	points.SerializeWith(order)
+	finishTrip.SerializeWith(order)
 	points.OnSaved(func(ctx context.Context, point trip.Position) {
 		poller.PositionSaved(ctx, point.TripID)
 		watchers.Publish(point)
@@ -131,7 +136,7 @@ func New(ctx context.Context, cfg config.Config) (app *App, err error) {
 		pool.Close()
 		return nil, err
 	}
-	publisher, err := kafka.NewPublisher(cfg.Broker, logger, signals.Meters.Meter("trip-service/kafka"), signals.Traces.Tracer("trip-service/kafka"))
+	publisher, err := kafka.NewPublisher(ctx, cfg.Broker, logger, signals.Meters.Meter("trip-service/kafka"), signals.Traces.Tracer("trip-service/kafka"))
 	if err != nil {
 		pool.Close()
 		return nil, err

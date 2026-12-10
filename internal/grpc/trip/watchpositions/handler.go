@@ -1,8 +1,9 @@
-package tripgrpc
+package watchpositions
 
 import (
 	"context"
 	"sync"
+	"time"
 
 	"github.com/google/uuid"
 	"google.golang.org/grpc/codes"
@@ -11,9 +12,13 @@ import (
 
 	"github.com/Arbuz-ignor/template/internal/domain/trip"
 	tripv1 "github.com/Arbuz-ignor/template/internal/generated/trip/v1"
+	"github.com/Arbuz-ignor/template/internal/grpc/trip/codec"
 )
 
-const subscriberBuffer = 16
+const (
+	subscriberBuffer = 16
+	sendTimeout      = 2 * time.Second
+)
 
 type subscription struct {
 	points chan trip.Position
@@ -60,7 +65,10 @@ func (w *Watchers) remove(id uuid.UUID, sub *subscription, err error) {
 		delete(w.trips, id)
 	}
 	sub.err = err
-	close(sub.done)
+	if err != nil {
+		close(sub.done)
+	}
+	close(sub.points)
 }
 
 func (w *Watchers) Publish(point trip.Position) {
@@ -89,28 +97,41 @@ func (w *Watchers) Close() {
 	w.closed = true
 	for id, subs := range w.trips {
 		for sub := range subs {
-			w.remove(id, sub, nil)
+			w.remove(id, sub, status.Error(codes.Unavailable, "service is stopping"))
 		}
 	}
 }
 
-func (s *Server) WatchTripPositions(req *tripv1.WatchTripPositionsRequest, stream tripv1.TripService_WatchTripPositionsServer) error {
-	id, err := parseID(req.GetTripId(), "trip_id")
+type usecase interface {
+	Execute(context.Context, uuid.UUID) (trip.Trip, error)
+}
+
+type Handler struct {
+	get      usecase
+	watchers *Watchers
+}
+
+func New(scenario usecase, watchers *Watchers) Handler {
+	return Handler{get: scenario, watchers: watchers}
+}
+
+func (s Handler) WatchTripPositions(req *tripv1.WatchTripPositionsRequest, stream tripv1.TripService_WatchTripPositionsServer) error {
+	ctx := stream.Context()
+	id, err := codec.ParseID(req.GetTripId(), "trip_id")
 	if err != nil {
-		return rpcError(err)
+		return codec.RPCError(ctx, err)
 	}
 	sub, err := s.watchers.subscribe(id)
 	if err != nil {
 		return err
 	}
 	defer s.watchers.unsubscribe(id, sub)
-	ctx := stream.Context()
 	current, err := s.get.Execute(ctx, id)
 	if err != nil {
-		return rpcError(err)
+		return codec.RPCError(ctx, err)
 	}
 	if current.Status == trip.Completed {
-		return rpcError(trip.ErrCompleted)
+		return codec.RPCError(ctx, trip.ErrCompleted)
 	}
 	if err := stream.SendHeader(metadata.MD{}); err != nil {
 		return err
@@ -130,19 +151,30 @@ func sendPositions(ctx context.Context, sub *subscription, send func(*tripv1.Pos
 			return sub.err
 		case <-ctx.Done():
 			return status.FromContextError(ctx.Err()).Err()
-		case point := <-sub.points:
-			sent := make(chan error, 1)
-			go func() { sent <- send(positionOutput(point)) }()
-			select {
-			case <-sub.done:
+		case point, ok := <-sub.points:
+			if !ok {
 				return sub.err
-			case <-ctx.Done():
-				return status.FromContextError(ctx.Err()).Err()
-			case err := <-sent:
-				if err != nil {
-					return err
-				}
+			}
+			if err := sendPoint(ctx, sub, codec.PositionOutput(point), send); err != nil {
+				return err
 			}
 		}
+	}
+}
+
+func sendPoint(ctx context.Context, sub *subscription, point *tripv1.Position, send func(*tripv1.Position) error) error {
+	sent := make(chan error, 1)
+	go func() { sent <- send(point) }()
+	timer := time.NewTimer(sendTimeout)
+	defer timer.Stop()
+	select {
+	case <-sub.done:
+		return sub.err
+	case <-ctx.Done():
+		return status.FromContextError(ctx.Err()).Err()
+	case <-timer.C:
+		return status.Error(codes.ResourceExhausted, "coordinate subscriber too slow")
+	case err := <-sent:
+		return err
 	}
 }

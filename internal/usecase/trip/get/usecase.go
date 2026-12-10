@@ -13,6 +13,9 @@ type Usecase struct{ repo tripRepository }
 
 func New(repo tripRepository) *Usecase { return &Usecase{repo: repo} }
 func (u *Usecase) Execute(ctx context.Context, id uuid.UUID) (trip.Trip, error) {
+	if err := trip.ValidateTripID(id); err != nil {
+		return trip.Trip{}, err
+	}
 	result, err := u.repo.Get(ctx, id)
 	if err != nil {
 		return trip.Trip{}, fmt.Errorf("get trip: %w", err)

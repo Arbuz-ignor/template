@@ -8,6 +8,7 @@ import (
 	"os"
 	"strconv"
 
+	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetricgrpc"
 	"go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp"
@@ -28,7 +29,12 @@ func New(ctx context.Context, level slog.Level) (*Telemetry, error) {
 	if os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT") == "" {
 		return nil, fmt.Errorf("OTEL_EXPORTER_OTLP_ENDPOINT is required")
 	}
-	res, err := resource.New(ctx, resource.WithFromEnv(), resource.WithAttributes(attribute.String("service.name", envDefault("OTEL_SERVICE_NAME", "trip-service")), attribute.String("service.version", envDefault("SERVICE_VERSION", "local")), attribute.String("service.namespace", "tripgo"), attribute.String("deployment.environment", "local")))
+	res, err := resource.New(ctx, resource.WithAttributes(
+		attribute.String("service.name", "trip-service"),
+		attribute.String("service.version", envDefault("SERVICE_VERSION", "local")),
+		attribute.String("service.namespace", "tripgo"),
+		attribute.String("deployment.environment", "local"),
+	), resource.WithFromEnv())
 	if err != nil {
 		return nil, fmt.Errorf("telemetry resource: %w", err)
 	}
@@ -40,9 +46,12 @@ func New(ctx context.Context, level slog.Level) (*Telemetry, error) {
 	if err != nil {
 		return nil, err
 	}
+	logger := NewServiceLogger(level)
+	otel.SetErrorHandler(otel.ErrorHandlerFunc(func(err error) {
+		logger.Error("telemetry export failed", "error", err)
+	}))
 	traces := sdktrace.NewTracerProvider(sdktrace.WithResource(res), sdktrace.WithSampler(sampler), sdktrace.WithBatcher(spanExporter))
 	meters := sdkmetric.NewMeterProvider(sdkmetric.WithResource(res), sdkmetric.WithReader(sdkmetric.NewPeriodicReader(metricExporter)))
-	logger := slog.New(&traceHandler{next: slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: level})}).With("service", "trip-service")
 	return &Telemetry{Traces: traces, Meters: meters, Logger: logger}, nil
 }
 

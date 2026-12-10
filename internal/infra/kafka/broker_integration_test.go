@@ -91,7 +91,7 @@ func newScenario(t *testing.T) scenario {
 	logger := slog.New(slog.DiscardHandler)
 	meter := meters.Meter("test")
 	tracer := tracing.Tracer("test")
-	publisher, err := kafka.NewPublisher(cfg, logger, meter, tracer)
+	publisher, err := kafka.NewPublisher(ctx, cfg, logger, meter, tracer)
 	if err != nil {
 		t.Fatal(err)
 	}

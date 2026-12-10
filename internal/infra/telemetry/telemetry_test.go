@@ -10,6 +10,7 @@ import (
 	"sync"
 	"testing"
 
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/Arbuz-ignor/template/internal/infra/telemetry"
@@ -60,11 +61,14 @@ func TestOTLPExport(t *testing.T) {
 	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", collector.URL)
 	t.Setenv("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf")
 	t.Setenv("OTEL_TRACES_SAMPLER", "always_on")
+	t.Setenv("OTEL_RESOURCE_ATTRIBUTES", "deployment.environment=integration")
 	ctx := context.Background()
 	signals, err := telemetry.New(ctx, slog.LevelInfo)
 	if err != nil {
 		t.Fatal(err)
 	}
+	spans := tracetest.NewSpanRecorder()
+	signals.Traces.RegisterSpanProcessor(spans)
 	ctx, span := signals.Traces.Tracer("test").Start(ctx, "request")
 	business, err := telemetry.NewBusiness(signals.Meters.Meter("test"))
 	if err != nil {
@@ -75,6 +79,10 @@ func TestOTLPExport(t *testing.T) {
 	span.End()
 	if err := signals.Shutdown(ctx); err != nil {
 		t.Fatal(err)
+	}
+	environment, ok := spans.Ended()[0].Resource().Set().Value("deployment.environment")
+	if !ok || environment.AsString() != "integration" {
+		t.Fatalf("deployment.environment: %v", environment)
 	}
 	mu.Lock()
 	defer mu.Unlock()

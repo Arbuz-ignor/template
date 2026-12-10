@@ -55,8 +55,26 @@ func (r *Repository) InsertPosition(ctx context.Context, point domain.Position) 
 }
 
 func (r *Repository) ListPositions(ctx context.Context, tripID uuid.UUID) ([]domain.Position, error) {
-	query, args, err := sql.Select("id", "latitude", "longitude", "recorded_at").
-		From("trip_positions").Where(sq.Eq{"trip_id": tripID}).OrderBy("recorded_at", "id").ToSql()
+	return r.ListFilteredPositions(ctx, tripID, domain.PositionFilter{})
+}
+
+func (r *Repository) ListFilteredPositions(ctx context.Context, tripID uuid.UUID, filter domain.PositionFilter) ([]domain.Position, error) {
+	stmt := sql.Select("id", "latitude", "longitude", "recorded_at").
+		From("trip_positions").Where(sq.Eq{"trip_id": tripID}).OrderBy("recorded_at", "id")
+	if !filter.From.IsZero() {
+		from := filter.From.Truncate(time.Microsecond)
+		if from.Before(filter.From) {
+			from = from.Add(time.Microsecond)
+		}
+		stmt = stmt.Where(sq.GtOrEq{"recorded_at": from})
+	}
+	if !filter.To.IsZero() {
+		stmt = stmt.Where(sq.LtOrEq{"recorded_at": filter.To.Truncate(time.Microsecond)})
+	}
+	if filter.Limit > 0 {
+		stmt = stmt.Limit(uint64(filter.Limit))
+	}
+	query, args, err := stmt.ToSql()
 	if err != nil {
 		return nil, fmt.Errorf("build positions select: %w", err)
 	}

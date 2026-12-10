@@ -97,17 +97,17 @@ func (m *Mockpositions) EXPECT() *MockpositionsMockRecorder {
 	return m.recorder
 }
 
-func (m *Mockpositions) List(arg0 context.Context, arg1 uuid.UUID) ([]trip.Position, error) {
+func (m *Mockpositions) ListFiltered(arg0 context.Context, arg1 uuid.UUID, arg2 trip.PositionFilter) ([]trip.Position, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "List", arg0, arg1)
+	ret := m.ctrl.Call(m, "ListFiltered", arg0, arg1, arg2)
 	ret0, _ := ret[0].([]trip.Position)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
-func (mr *MockpositionsMockRecorder) List(arg0, arg1 any) *gomock.Call {
+func (mr *MockpositionsMockRecorder) ListFiltered(arg0, arg1, arg2 any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "List", reflect.TypeOf((*Mockpositions)(nil).List), arg0, arg1)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListFiltered", reflect.TypeOf((*Mockpositions)(nil).ListFiltered), arg0, arg1, arg2)
 }
 
 func (m *Mockpositions) Save(arg0 context.Context, arg1 trip.Position) (trip.Position, error) {

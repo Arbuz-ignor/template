@@ -20,5 +20,5 @@ type readTrip interface {
 
 type positions interface {
 	Save(context.Context, trip.Position) (trip.Position, error)
-	List(context.Context, uuid.UUID) ([]trip.Position, error)
+	ListFiltered(context.Context, uuid.UUID, trip.PositionFilter) ([]trip.Position, error)
 }
