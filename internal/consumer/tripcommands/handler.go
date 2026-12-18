@@ -65,8 +65,9 @@ func (c createCommand) input(key string) (trip.Trip, error) {
 		c.Price == nil || !c.Start.present() || !c.End.present() {
 		return trip.Trip{}, fmt.Errorf("missing required command fields")
 	}
-	if key != c.DriverID.String() {
-		return trip.Trip{}, fmt.Errorf("record key must match the canonical driver_id")
+	driverID, err := uuid.Parse(key)
+	if err != nil || driverID != c.DriverID {
+		return trip.Trip{}, fmt.Errorf("record key must match driver_id")
 	}
 	input := trip.Trip{
 		UserID: c.UserID, DriverID: c.DriverID, Price: *c.Price,
