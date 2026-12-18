@@ -49,7 +49,7 @@ func NewPublisher(ctx context.Context, cfg config.Broker, logger *slog.Logger, m
 	client, err := kgo.NewClient(
 		kgo.SeedBrokers(cfg.Addresses...), kgo.RecordDeliveryTimeout(max(cfg.Timeout, time.Second)),
 		kgo.DialTimeout(cfg.Timeout), kgo.RequestTimeoutOverhead(min(max(cfg.Timeout, 100*time.Millisecond), 15*time.Minute)),
-		kgo.MaxBufferedRecords(128), kgo.ProducerBatchMaxBytes(16<<20),
+		kgo.MaxBufferedRecords(128), kgo.ProducerBatchMaxBytes(100<<20),
 		kgo.ProducerBatchCompression(kgo.ZstdCompression(), kgo.SnappyCompression(), kgo.NoCompression()),
 	)
 	if err != nil {

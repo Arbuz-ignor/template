@@ -6,10 +6,9 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"encoding/json"
 	"log/slog"
 	"os"
-	"slices"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -152,23 +151,14 @@ func TestLargeMalformedCommandKeepsOneOriginalRecord(t *testing.T) {
 	if !bytes.Equal(dead.Key, key) || !bytes.Equal(dead.Value, value) || len(dead.Headers) != len(originalHeaders)+6 {
 		t.Fatalf("DLQ did not preserve the original record: key=%q bytes=%d headers=%d", dead.Key, len(dead.Value), len(dead.Headers))
 	}
-	if !slices.EqualFunc(dead.Headers[:len(originalHeaders)], originalHeaders, func(a, b kgo.RecordHeader) bool {
-		return a.Key == b.Key && bytes.Equal(a.Value, b.Value)
-	}) {
+	if !reflect.DeepEqual(dead.Headers[:len(originalHeaders)], originalHeaders) {
 		t.Fatal("original headers, including traceparent, were changed")
 	}
 }
 
 func TestCompressedMalformedCommandDoesNotBlockPartition(t *testing.T) {
-	for _, tc := range []struct {
-		name       string
-		size       int
-		fragmented bool
-	}{
-		{name: "one original record", size: 9 << 20},
-		{name: "reconstruct oversized record", size: 17 << 20, fragmented: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+	for _, size := range []int{9, 17} {
+		t.Run(strconv.Itoa(size)+" MiB", func(t *testing.T) {
 			s := newScenario(t)
 			driver := uuid.New()
 			defer func() {
@@ -185,7 +175,7 @@ func TestCompressedMalformedCommandDoesNotBlockPartition(t *testing.T) {
 			}
 			defer client.Close()
 			original := &kgo.Record{
-				Topic: s.cfg.CommandsTopic, Key: []byte(driver.String()), Value: bytes.Repeat([]byte{'!'}, tc.size),
+				Topic: s.cfg.CommandsTopic, Key: []byte(driver.String()), Value: bytes.Repeat([]byte{'!'}, size<<20),
 				Headers: []kgo.RecordHeader{{Key: "binary", Value: []byte{0, 0xFE}}, {Key: "binary", Value: []byte{1, 0xFF}}},
 			}
 			if err := client.ProduceSync(s.ctx, original).FirstErr(); err != nil {
@@ -199,62 +189,21 @@ func TestCompressedMalformedCommandDoesNotBlockPartition(t *testing.T) {
 			}
 			count, err := s.admin.ListEndOffsets(s.ctx, s.cfg.DLQTopic)
 			end, ok := count.Lookup(s.cfg.DLQTopic, 0)
-			if err != nil || !ok || end.Offset == 0 || (end.Offset > 1) != tc.fragmented {
+			if err != nil || !ok || end.Offset != 1 {
 				t.Fatalf("unexpected DLQ end offset: %v, %v", end, err)
 			}
-			var records []*kgo.Record
-			for int64(len(records)) < end.Offset {
-				batch := client.PollRecords(s.ctx, int(end.Offset)-len(records))
-				if err := batch.Err(); err != nil {
-					t.Fatal(err)
-				}
-				records = append(records, batch.Records()...)
+			batch := client.PollRecords(s.ctx, 1)
+			if err := batch.Err(); err != nil {
+				t.Fatal(err)
 			}
-			if tc.fragmented {
-				verifyDLQChunks(t, original, records)
-			} else if !bytes.Equal(records[0].Key, original.Key) || !bytes.Equal(records[0].Value, original.Value) {
+			records := batch.Records()
+			if len(records) != 1 || !bytes.Equal(records[0].Key, original.Key) || !bytes.Equal(records[0].Value, original.Value) {
 				t.Fatal("single DLQ record differs from input")
 			}
+			headers := records[0].Headers
+			if len(headers) != len(original.Headers)+6 || !reflect.DeepEqual(headers[:len(original.Headers)], original.Headers) {
+				t.Fatal("original headers were changed")
+			}
 		})
-	}
-}
-
-func verifyDLQChunks(t *testing.T, original *kgo.Record, records []*kgo.Record) {
-	t.Helper()
-	var combined []byte
-	var expected int
-	for _, record := range records {
-		headers := make(map[string]string, len(record.Headers))
-		for _, header := range record.Headers {
-			headers[header.Key] = string(header.Value)
-		}
-		start, startErr := strconv.Atoi(headers["dlq.chunk_start"])
-		total, totalErr := strconv.Atoi(headers["dlq.chunk_total_bytes"])
-		if startErr != nil || totalErr != nil || start != len(combined) || (start > 0 && total != expected) ||
-			headers["dlq.format"] != "fragmented-json-v2" || headers["dlq.original_topic"] != original.Topic ||
-			headers["dlq.original_offset"] != "0" || headers["dlq.original_partition"] != "0" {
-			t.Fatalf("invalid DLQ chunk headers: %v", headers)
-		}
-		expected = total
-		combined = append(combined, record.Value...)
-	}
-	var archived struct {
-		Key, Value []byte
-		Headers    []struct{ Key, Value []byte }
-	}
-	if len(combined) != expected {
-		t.Fatalf("received %d of %d archive bytes", len(combined), expected)
-	}
-	if err := json.Unmarshal(combined, &archived); err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(archived.Key, original.Key) || !bytes.Equal(archived.Value, original.Value) ||
-		len(archived.Headers) != len(original.Headers) {
-		t.Fatal("reconstructed DLQ record differs from input")
-	}
-	for i, header := range archived.Headers {
-		if string(header.Key) != original.Headers[i].Key || !bytes.Equal(header.Value, original.Headers[i].Value) {
-			t.Fatalf("reconstructed DLQ header %d differs from input", i)
-		}
 	}
 }
