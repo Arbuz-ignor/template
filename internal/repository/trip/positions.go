@@ -61,14 +61,14 @@ func (r *Repository) ListPositions(ctx context.Context, tripID uuid.UUID) ([]dom
 func (r *Repository) ListFilteredPositions(ctx context.Context, tripID uuid.UUID, filter domain.PositionFilter) ([]domain.Position, error) {
 	stmt := sql.Select("id", "latitude", "longitude", "recorded_at").
 		From("trip_positions").Where(sq.Eq{"trip_id": tripID}).OrderBy("recorded_at", "id")
-	if !filter.From.IsZero() {
+	if filter.From != nil {
 		from := filter.From.Truncate(time.Microsecond)
-		if from.Before(filter.From) {
+		if from.Before(*filter.From) {
 			from = from.Add(time.Microsecond)
 		}
 		stmt = stmt.Where(sq.GtOrEq{"recorded_at": from})
 	}
-	if !filter.To.IsZero() {
+	if filter.To != nil {
 		stmt = stmt.Where(sq.LtOrEq{"recorded_at": filter.To.Truncate(time.Microsecond)})
 	}
 	if filter.Limit > 0 {

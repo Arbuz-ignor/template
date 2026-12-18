@@ -123,6 +123,18 @@ func (f fixture) call(ctx context.Context, method string, failure error) (string
 	}
 }
 
+func TestListPositionsKeepsZeroUpperBound(t *testing.T) {
+	f := newFixture(t)
+	zero := time.Time{}
+	f.points.EXPECT().ListFiltered(gomock.Any(), f.value.ID, trip.PositionFilter{To: &zero}).Return(nil, nil)
+	_, err := f.server.ListPositions(t.Context(), &tripv1.ListPositionsRequest{
+		TripId: f.value.ID.String(), To: timestamppb.New(zero),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestConversionRejectsMissingFieldsAndInvalidTimes(t *testing.T) {
 	if _, err := codec.TripInput(nil); err == nil {
 		t.Fatal("nil trip accepted")

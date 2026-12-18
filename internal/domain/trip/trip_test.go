@@ -57,3 +57,16 @@ func TestFinish(t *testing.T) {
 		t.Fatalf("repeat finish: %+v %v", v, err)
 	}
 }
+
+func TestPositionFilterZeroUpperBound(t *testing.T) {
+	zero := time.Time{}
+	from := time.Unix(0, 0)
+	filter := trip.PositionFilter{From: &from}
+	if err := filter.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	filter.To = &zero
+	if err := filter.Validate(); err == nil {
+		t.Fatal("accepted from after to")
+	}
+}

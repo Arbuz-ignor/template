@@ -31,7 +31,14 @@ func (h Handler) ListPositions(ctx context.Context, req *v1.ListPositionsRequest
 	if err != nil {
 		return nil, codec.RPCError(ctx, err)
 	}
-	points, err := h.usecase.ListFiltered(ctx, id, trip.PositionFilter{From: from, To: to, Limit: req.GetLimit()})
+	filter := trip.PositionFilter{Limit: req.GetLimit()}
+	if req.GetFrom() != nil {
+		filter.From = &from
+	}
+	if req.GetTo() != nil {
+		filter.To = &to
+	}
+	points, err := h.usecase.ListFiltered(ctx, id, filter)
 	if err != nil {
 		return nil, codec.RPCError(ctx, err)
 	}

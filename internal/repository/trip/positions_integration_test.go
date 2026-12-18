@@ -147,14 +147,19 @@ func TestPositionRangeUsesInclusiveBoundsAndLimit(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	selected, err := u.ListFiltered(ctx, ride.ID, trip.PositionFilter{
-		From: first.Add(time.Nanosecond), To: first.Add(2 * time.Microsecond), Limit: 1,
-	})
+	from := first.Add(time.Nanosecond)
+	to := first.Add(2 * time.Microsecond)
+	selected, err := u.ListFiltered(ctx, ride.ID, trip.PositionFilter{From: &from, To: &to, Limit: 1})
 	if err != nil || len(selected) != 1 || !selected[0].RecordedAt.Equal(first.Add(time.Microsecond)) {
 		t.Fatalf("unexpected filtered route: %v, %v", selected, err)
 	}
-	selected, err = u.ListFiltered(ctx, ride.ID, trip.PositionFilter{To: first})
+	selected, err = u.ListFiltered(ctx, ride.ID, trip.PositionFilter{To: &first})
 	if err != nil || len(selected) != 1 || !selected[0].RecordedAt.Equal(first) {
 		t.Fatalf("route at inclusive upper edge: %v, %v", selected, err)
+	}
+	zero := time.Time{}
+	selected, err = u.ListFiltered(ctx, ride.ID, trip.PositionFilter{To: &zero})
+	if err != nil || len(selected) != 0 {
+		t.Fatalf("route at zero upper bound: %v, %v", selected, err)
 	}
 }
