@@ -160,9 +160,28 @@ func (c *Consumer) recordLag(ctx context.Context, admin *kadm.Client) {
 		return
 	}
 	group, ok := groups[c.cfg.Group]
-	if ok && group.Error() == nil {
-		c.lag.Record(ctx, group.Lag.Total())
+	if !ok || group.Error() != nil {
+		return
 	}
+	if total, ok := totalLag(group.Lag); ok {
+		c.lag.Record(ctx, total)
+	}
+}
+
+func totalLag(lag kadm.GroupLag) (int64, bool) {
+	var total int64
+	for _, partitions := range lag {
+		if len(partitions) == 0 {
+			return 0, false
+		}
+		for _, part := range partitions {
+			if part.Err != nil || part.Start.Err != nil || part.End.Err != nil || part.Lag < 0 {
+				return 0, false
+			}
+			total += part.Lag
+		}
+	}
+	return total, len(lag) != 0
 }
 
 type pendingDLQ interface {

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/twmb/franz-go/pkg/kadm"
 	"github.com/twmb/franz-go/pkg/kgo"
 	metricnoop "go.opentelemetry.io/otel/metric/noop"
 	"go.opentelemetry.io/otel/trace/noop"
@@ -41,6 +42,32 @@ func TestConsumerLogsStartAndStop(t *testing.T) {
 		if !strings.Contains(line, "level=INFO") || !strings.Contains(line, "topic=commands") || !strings.Contains(line, "group=trips") {
 			t.Fatalf("unexpected log: %s", line)
 		}
+	}
+}
+
+func TestTotalLagNeedsAllPartitions(t *testing.T) {
+	const topic = "trip.commands.v1"
+	lag := kadm.GroupLag{topic: {0: {Lag: 3}, 1: {Lag: 5}}}
+	if total, ok := totalLag(lag); !ok || total != 8 {
+		t.Fatalf("total lag: %d, ok=%v", total, ok)
+	}
+	missing := errors.New("missing offset")
+	for _, part := range []kadm.GroupMemberLag{
+		{Err: missing},
+		{Lag: -1},
+		{Start: kadm.ListedOffset{Err: missing}},
+		{End: kadm.ListedOffset{Err: missing}},
+	} {
+		lag[topic][1] = part
+		if total, ok := totalLag(lag); ok {
+			t.Fatalf("accepted partial lag: %d", total)
+		}
+	}
+	if _, ok := totalLag(nil); ok {
+		t.Fatal("accepted empty lag")
+	}
+	if total, ok := totalLag(kadm.GroupLag{topic: {0: {Lag: 0}}}); !ok || total != 0 {
+		t.Fatal("rejected zero lag")
 	}
 }
 
