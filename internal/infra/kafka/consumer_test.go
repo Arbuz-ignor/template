@@ -1,11 +1,13 @@
 package kafka
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
 	"log/slog"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -21,6 +23,26 @@ import (
 )
 
 func TestMain(m *testing.M) { goleak.VerifyTestMain(m) }
+
+func TestConsumerLogsStartAndStop(t *testing.T) {
+	var logs bytes.Buffer
+	consumer := &Consumer{
+		cfg:    config.Broker{CommandsTopic: "commands", Group: "trips"},
+		logger: slog.New(slog.NewTextHandler(&logs, nil)),
+	}
+	read, stop := context.WithCancel(t.Context())
+	stop()
+	consumer.run(read, t.Context())
+	lines := strings.Split(strings.TrimSpace(logs.String()), "\n")
+	if len(lines) != 2 || !strings.Contains(lines[0], "Kafka consumer started") || !strings.Contains(lines[1], "Kafka consumer stopped") {
+		t.Fatalf("unexpected lifecycle logs: %s", logs.String())
+	}
+	for _, line := range lines {
+		if !strings.Contains(line, "level=INFO") || !strings.Contains(line, "topic=commands") || !strings.Contains(line, "group=trips") {
+			t.Fatalf("unexpected log: %s", line)
+		}
+	}
+}
 
 func TestGroupSessionErrorKeepsConsumerClient(t *testing.T) {
 	consumer := &Consumer{logger: slog.New(slog.NewTextHandler(io.Discard, nil))}

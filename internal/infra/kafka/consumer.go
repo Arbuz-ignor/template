@@ -65,6 +65,9 @@ func (c *Consumer) Stop(ctx context.Context) error {
 }
 
 func (c *Consumer) run(read, work context.Context) {
+	c.logger.InfoContext(work, "Kafka consumer started", "topic", c.cfg.CommandsTopic, "group", c.cfg.Group)
+	defer c.logger.InfoContext(work, "Kafka consumer stopped", "topic", c.cfg.CommandsTopic, "group", c.cfg.Group)
+
 	for read.Err() == nil {
 		err := c.consume(read, work)
 		if read.Err() != nil {
