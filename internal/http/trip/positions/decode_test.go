@@ -21,7 +21,7 @@ func TestSaveRejectsMisnamedRecordedAt(t *testing.T) {
 			req := httptest.NewRequest(http.MethodPost, "/api/v1/trips/"+id.String()+"/positions", strings.NewReader(body))
 			req.Header.Set("Content-Type", "application/json")
 			w := httptest.NewRecorder()
-			New(nil, nil).Save(w, req, id)
+			New(nil).Save(w, req, id)
 			var problem struct{ Code string }
 			if err := json.Unmarshal(w.Body.Bytes(), &problem); err != nil || w.Code != http.StatusBadRequest || problem.Code != "invalid_request" {
 				t.Fatalf("response: %d %s", w.Code, w.Body)

@@ -13,12 +13,23 @@ type PositionPolling struct {
 	CheckInterval  time.Duration
 	StaleAfter     time.Duration
 	RequestTimeout time.Duration
-	PushURL        string
+	PushGRPCAddr   string
 	Workers        int
 	QueueSize      int
 }
 
+type Broker struct {
+	Addresses     []string
+	Timeout       time.Duration
+	EventsTopic   string
+	CommandsTopic string
+	DLQTopic      string
+	Group         string
+}
+
 type Config struct {
+	GRPCAddr              string
+	Broker                Broker
 	HTTPAddr              string
 	HTTPReadTimeout       time.Duration
 	HTTPReadHeaderTimeout time.Duration
@@ -43,6 +54,9 @@ func load(getenv func(string) string) (Config, error) {
 	var c Config
 	var err error
 	if c.HTTPAddr, err = required(getenv, "HTTP_ADDR"); err != nil {
+		return c, err
+	}
+	if c.GRPCAddr, err = required(getenv, "GRPC_ADDR"); err != nil {
 		return c, err
 	}
 	for _, field := range []struct {
@@ -81,7 +95,10 @@ func load(getenv func(string) string) (Config, error) {
 	if c.DatabaseMinConns > c.DatabaseMaxConns {
 		return c, fmt.Errorf("DATABASE_MIN_CONNS must not exceed DATABASE_MAX_CONNS")
 	}
-	c.Positions, err = loadPositionPolling(getenv)
+	if c.Positions, err = loadPositionPolling(getenv); err != nil {
+		return c, err
+	}
+	c.Broker, err = loadBroker(getenv)
 	return c, err
 }
 
@@ -120,7 +137,7 @@ func positiveInt(getenv func(string) string, name string) (int32, error) {
 func loadPositionPolling(getenv func(string) string) (PositionPolling, error) {
 	var cfg PositionPolling
 	var err error
-	if cfg.PushURL, err = required(getenv, "PUSH_HTTP_URL"); err != nil {
+	if cfg.PushGRPCAddr, err = required(getenv, "PUSH_GRPC_ADDR"); err != nil {
 		return cfg, err
 	}
 	defaults := map[string]string{
