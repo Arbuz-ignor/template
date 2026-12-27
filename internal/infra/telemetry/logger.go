@@ -3,6 +3,7 @@ package telemetry
 import (
 	"context"
 	"log/slog"
+	"os"
 
 	"go.opentelemetry.io/otel/trace"
 )
@@ -32,3 +33,7 @@ func (h *traceHandler) WithGroup(name string) slog.Handler {
 	return &traceHandler{next: h.next.WithGroup(name)}
 }
 func NewLogger(handler slog.Handler) *slog.Logger { return slog.New(&traceHandler{next: handler}) }
+
+func NewServiceLogger(level slog.Level) *slog.Logger {
+	return NewLogger(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: level})).With("service", "trip-service")
+}

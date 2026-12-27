@@ -6,8 +6,6 @@ import (
 	"io"
 	"net/http"
 
-	"github.com/google/uuid"
-
 	"github.com/Arbuz-ignor/template/internal/domain/trip"
 	api "github.com/Arbuz-ignor/template/internal/generated"
 )
@@ -37,13 +35,6 @@ func readTripData(w http.ResponseWriter, r *http.Request) (api.TripData, error) 
 		if json.Unmarshal(fields[point], &coords) != nil || !hasFields(coords, "latitude", "longitude") {
 			return data, &trip.ValidationError{Field: point, Reason: "missing coordinate"}
 		}
-	}
-	if data.UserId == uuid.Nil || data.DriverId == uuid.Nil || data.Price < 0 ||
-		data.StartPoint.Latitude < -90 || data.StartPoint.Latitude > 90 ||
-		data.EndPoint.Latitude < -90 || data.EndPoint.Latitude > 90 ||
-		data.StartPoint.Longitude < -180 || data.StartPoint.Longitude > 180 ||
-		data.EndPoint.Longitude < -180 || data.EndPoint.Longitude > 180 {
-		return data, &trip.ValidationError{Field: bodyField, Reason: "invalid field"}
 	}
 	return data, nil
 }
